@@ -2305,9 +2305,10 @@ static inline uint16_t lyMix(uint16_t fg, uint16_t bg, int a) {   // a = 0..3
   return (uint16_t)((r << 11) | (g << 5) | b);
 }
 
-#define LY_LH 24
-#define LY_ROWS 4                                          // tong so hang chu hien cung luc (3~4 dong)
-#define LY_PH (LY_ROWS * LY_LH + 14)                        // chieu cao khung loi (thu gon o day vung anh bia)
+#define LY_LH 22                                           // khoang cach hang (chu cao ~21 px)
+#define LY_MAXR 6                                          // khung CO GIAN: toi da 6 hang chu (cao nhat ~146 px)
+#define LY_MINR 3                                          // it nhat 3 hang (khung khong nhay qua nho)
+static int lyPH = LY_MINR * LY_LH + 14;                     // chieu cao khung hien tai (doi theo so hang that)
 uint16_t *lyrImg = nullptr;                                 // anh nen (bia toi di) + chu, toi da 320x320
 static int lyAW = 320, lyAH = 320;
 
@@ -2324,7 +2325,7 @@ static void lyDrawRow(bool bold, const char *s, int from, int to, int x, int y, 
       const uint8_t *dp = (bold ? LYB_D : LYF_D) + g.off;
       for (int r = 0; r < g.h; r++) {
         int py = gy + r;
-        if (py < 0 || py >= LY_PH) continue;
+        if (py < 0 || py >= lyPH) continue;
         for (int c = 0; c < g.w; c++) {
           int px = gx + c;
           if (px < 0 || px >= lyAW) continue;
@@ -2353,15 +2354,55 @@ static void lyLineRows(bool bold, int i, int maxW, int *rs, int *re, int maxR, c
   n = lyWrap(bold, buf, maxW, rs, re, maxR);
 }
 
-// Dung khung loi THU GON (day vung anh bia, 3~4 hang chu), nen = bia toi 25%. Luu cache theo khoa de khong ve lai khi khong doi
+// Dung khung loi CO GIAN (day vung anh bia, 3~6 hang chu, khong cat giua cau), nen = bia toi 25%. Luu cache theo khoa de khong ve lai khi khong doi
 static int lyKeyDrawn = -2;
 static uint32_t lyKey2 = 0;
+
+// 1 dong loi tron ven (khong cat giua cau): true neu vua toi da maxR hang
+static bool lyLineFull(bool bold, int i, int maxW, int *rs, int *re, int maxR, char *buf, int &n) {
+  lyLineRows(bold, i, maxW, rs, re, maxR, buf, n);
+  return n > 0 && re[n - 1] == (int)strlen(buf);
+}
 
 static void lyCompose(int ci) {
   lyAW = land ? 288 : SW; lyAH = land ? 288 : 320;
   if (lyAW > 320) lyAW = 320;
-  int py0 = lyAH - LY_PH;
-  for (int y = 0; y < LY_PH; y++) {
+  const int maxW = lyAW - 28;
+  // Bo cuc CO GIAN (khong bao gio cat giua cau):
+  //  - dong dang hat (dam): hien DU, toi da 4 hang
+  //  - 1 dong sau (neu vua tron ven), roi dong truoc (neu vua tron ven), roi them dong sau nua neu con cho
+  //  - tong toi da LY_MAXR hang; khung cao theo so hang that (toi thieu LY_MINR)
+  char cbuf[200], pbuf[200], nbuf[3][200];
+  int crs[4], cre[4], cRows = 0, prs[3], pre_[3], pRows = 0;
+  int nrs[3][3], nre[3][3], nRows[3] = {0, 0, 0}, nCnt = 0;
+  if (ci >= 0) lyLineRows(true, ci, maxW, crs, cre, 4, cbuf, cRows);
+  int left = LY_MAXR - cRows;
+  int ni = ci + 1;
+  auto takeNext = [&]() -> bool {                // lay dong sau ke tiep neu vua tron ven
+    while (ni < lyrN && nCnt < 3) {
+      int i = ni++;
+      if (lyrOff[i] == LYR_NONE) continue;
+      int n = 0;
+      if (!lyLineFull(false, i, maxW, nrs[nCnt], nre[nCnt], 3, nbuf[nCnt], n)) { ni = lyrN; return false; }   // dong qua dai: dung
+      if (n > left) { ni = lyrN; return false; }
+      nRows[nCnt++] = n; left -= n;
+      return true;
+    }
+    return false;
+  };
+  takeNext();
+  if (ci > 0) {
+    int n = 0;
+    if (lyLineFull(false, ci - 1, maxW, prs, pre_, 3, pbuf, n) && n <= left) { pRows = n; left -= n; }
+  }
+  while (left > 0 && takeNext()) {}
+  int total = pRows + cRows;
+  for (int k = 0; k < nCnt; k++) total += nRows[k];
+  lyPH = (total < LY_MINR ? LY_MINR : total) * LY_LH + 14;
+  if (lyPH > lyAH) lyPH = lyAH;
+
+  int py0 = lyAH - lyPH;                          // nen: phan anh bia phia sau, toi di 75%
+  for (int y = 0; y < lyPH; y++) {
     uint16_t *row = lyrImg + y * lyAW;
     int sy = py0 + y;
     if (haveCover && coverFrame && sy < coverH) {
@@ -2373,31 +2414,12 @@ static void lyCompose(int ci) {
     } else for (int x = 0; x < lyAW; x++) row[x] = 0x0841;
   }
   for (int x = 0; x < lyAW; x++) lyrImg[x] = 0x2104;       // vach mo o dinh khung
-  const int maxW = lyAW - 28;
-  // Bo cuc: [dong truoc (1 hang)] [dong dang hat (1-2 hang, dam)] [cac dong sau lap day toi LY_ROWS hang]
-  int rs[2], re[2], n;
-  char buf[200], cbuf[200], pbuf[200];
-  int cRows = 0, pRows = 0, crs[2], cre[2], prs[1], pre_[1];
-  if (ci >= 0) lyLineRows(true, ci, maxW, crs, cre, 2, cbuf, cRows);
-  if (ci > 0 && LY_ROWS - cRows >= 2) lyLineRows(false, ci - 1, maxW, prs, pre_, 1, pbuf, pRows);
-  int used = cRows + pRows, nextRows = 0;
-  for (int i = ci + 1; i < lyrN && used + nextRows < LY_ROWS; i++) {
-    lyLineRows(false, i, maxW, rs, re, 2, buf, n);
-    if (!n) continue;
-    if (used + nextRows + n > LY_ROWS) n = LY_ROWS - used - nextRows;
-    nextRows += n;
-  }
-  int y = (LY_PH - (used + nextRows) * LY_LH) / 2 + 2;
-  if (pRows) { lyDrawRow(false, pbuf, prs[0], pre_[0], 14, y, 0x7BCF); y += LY_LH; }
+
+  int y = (lyPH - total * LY_LH) / 2;
+  for (int r = 0; r < pRows; r++) { lyDrawRow(false, pbuf, prs[r], pre_[r], 14, y, 0x7BCF); y += LY_LH; }
   for (int r = 0; r < cRows; r++) { lyDrawRow(true, cbuf, crs[r], cre[r], 14, y, 0xFFFF); y += LY_LH; }
-  int left = LY_ROWS - used;
-  for (int i = ci + 1, d = 1; i < lyrN && left > 0; i++, d++) {
-    lyLineRows(false, i, maxW, rs, re, 2, buf, n);
-    if (!n) continue;
-    if (n > left) n = left;
-    for (int r = 0; r < n; r++) { lyDrawRow(false, buf, rs[r], re[r], 14, y, d == 1 ? 0xAD75 : 0x7BCF); y += LY_LH; }
-    left -= n;
-  }
+  for (int k = 0; k < nCnt; k++)
+    for (int r = 0; r < nRows[k]; r++) { lyDrawRow(false, nbuf[k], nrs[k][r], nre[k][r], 14, y, k == 0 ? 0xAD75 : 0x7BCF); y += LY_LH; }
 }
 
 // Ve khung loi o DAY vung anh bia (x0,y0 = goc vung bia). Cache: chi dung lai khi dong/bia/huong/loi doi.
@@ -2406,7 +2428,7 @@ static void lyBlit(int x0, int y0) {
   int ci = lyCurIdx();
   uint32_t k2 = (coverGen * 31u) ^ (lyrGen * 131u) ^ (land ? 0x5A5Au : 0) ^ (haveCover ? 0x1234u : 0) ^ ((uint32_t)SW << 16);
   if (ci != lyKeyDrawn || k2 != lyKey2) { lyCompose(ci); lyKeyDrawn = ci; lyKey2 = k2; }
-  gfx->draw16bitRGBBitmap(x0, y0 + lyAH - LY_PH, lyrImg, lyAW, LY_PH);
+  gfx->draw16bitRGBBitmap(x0, y0 + lyAH - lyPH, lyrImg, lyAW, lyPH);
 }
 
 static void lyChipRect(int &x, int &y, int &w, int &h) {
