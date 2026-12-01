@@ -10,7 +10,23 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      # Lưu platform/toolchain/thư viện đã tải: lần build sau không phải tải lại từ GitHub (nhanh hơn, ít lỗi tải hơn)
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            .pio/libdeps
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+          restore-keys: pio-${{ runner.os }}-
       - run: pip install platformio esptool
+      # GitHub đôi khi trả mã lạ (vd 618) khi tải gói => thử lại tối đa 5 lần
+      - name: Cai platform + thu vien (tu thu lai neu tai loi)
+        run: |
+          for i in 1 2 3 4 5; do
+            pio pkg install && exit 0
+            echo "Lan $i tai loi, thu lai sau $((i*20)) giay..."; sleep $((i*20))
+          done
+          exit 1
       - run: pio run
       - name: Gop thanh 1 file firmware_full.bin (nap tai dia chi 0x0)
         run: |
