@@ -1,0 +1,25 @@
+name: Build firmware.bin
+on:
+  workflow_dispatch:
+  push:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install platformio esptool
+      - run: pio run
+      - name: Gop thanh 1 file firmware_full.bin (nap tai dia chi 0x0)
+        run: |
+          B=.pio/build/jc3248w535
+          BOOT=$(find ~/.platformio -name boot_app0.bin | head -1)
+          python -m esptool --chip esp32s3 merge-bin -o $B/firmware_full.bin \
+            --flash-mode keep --flash-size 16MB \
+            0x0 $B/bootloader.bin 0x8000 $B/partitions.bin 0xe000 "$BOOT" 0x10000 $B/firmware.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware_full
+          path: .pio/build/jc3248w535/firmware_full.bin
