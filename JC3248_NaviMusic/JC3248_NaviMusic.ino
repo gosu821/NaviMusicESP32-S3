@@ -366,7 +366,7 @@ Pop pop; bool popMq = false;
 bool shadeMq = false;                       // co dong chu dai dang chay trong bang
 
 // ============================ TIEN ICH ============================
-static void cleanCopy(char *dst, size_t n, const std::string &s, bool dash = true) {
+static void cleanCopy(char *dst, size_t n, const std::string &s, bool dash) {   // khong dung tham so mac dinh: bo chuyen .ino cua PlatformIO sinh prototype trung gia tri mac dinh => loi
   size_t j = 0;
   for (unsigned char c : s) {
     if (c >= 32 && c < 127 && j < n - 1) dst[j++] = (char)c;
@@ -435,10 +435,10 @@ class MediaCB : public NimBLECharacteristicCallbacks {
       else f[k] += ch;
     }
     Media m;
-    cleanCopy(m.title,   sizeof(m.title),   f[0]);
-    cleanCopy(m.artist,  sizeof(m.artist),  f[1]);
-    cleanCopy(m.nTitle,  sizeof(m.nTitle),  f[2]);
-    cleanCopy(m.nArtist, sizeof(m.nArtist), f[3]);
+    cleanCopy(m.title, sizeof(m.title), f[0], true);
+    cleanCopy(m.artist, sizeof(m.artist), f[1], true);
+    cleanCopy(m.nTitle, sizeof(m.nTitle), f[2], true);
+    cleanCopy(m.nArtist, sizeof(m.nArtist), f[3], true);
     m.playing = (f[4] == "1");
     portENTER_CRITICAL(&mux);
     media = m;
