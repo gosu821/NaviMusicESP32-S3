@@ -43,7 +43,7 @@
     Chip "Lyrics" o goc tren phai anh bia (chi hien khi bai co loi co thoi gian); cham chip = bat/tat loi tren vung anh bia. Font co dau tieng Viet nhung trong ma nguon.
   POPUP/DO SANG: CFG QP1/QP0 = bat/tat popup thong bao ; QD<giay> ; QB<20..100> = do sang ; QT<mask> = 4 nut chinh cua bang (7 nut)
     CTRL them: POP:<popup 0|1>   (moi 10 giay hoac khi doi)
-  THONG BAO/CUOC GOI/TOC DO (v8.27): CFG L<km/h> gioi han toc do (0 tat); NOTIF S|id,id = dong bo, K|app|ten = cuoc goi, KX = het
+  THONG BAO/CUOC GOI/TOC DO (v8.27, v8.28 them Waze HUD Link + OSM: CFG LR/LM/LO, CTRL WZ:): CFG L<km/h> gioi han toc do (0 tat); NOTIF S|id,id = dong bo, K|app|ten = cuoc goi, KX = het
     CTRL them: NDEL:<id[,id]> / NCLR (xoa tren ESP32), CALLA / CALLD (nghe / tu choi)
   CHE DO BAN (v8.24): CFG K1/K0 bat/tat (AOD kieu 2), W<nhiet>|<ma WMO>|<AQI> = thoi tiet
   NGU NHE (v8.23): CFG ZE0/1 bat/tat tu ngu, ZD<phut> ngu sau khi mat ket noi, ZI<phut> ngu khi khong cham (0 = tat), ZS ngu ngay, ZW thuc
@@ -293,6 +293,12 @@ uint32_t fastUntil = 0;                      // tam thoi ve nhanh (30 ms) khi da
 bool callOn = false; uint32_t callAt = 0; char callApp[16] = "", callName[44] = "";
 // Canh bao toc do: app gui gioi han (km/h) theo loai xe; 0 = tat
 int spdLimit = 0; bool spdOver = false;
+// Gioi han theo duong (v8.28): Waze HUD Link (HLP/1 qua BLE) > OpenStreetMap (app tra theo GPS) > muc co dinh
+bool limRoad = true, limCapMoto = false;     // CFG LR0/1 = dung gioi han theo duong; LM0/1 = xe may: khong vuot muc co dinh
+volatile int osmLim = 0;                     // CFG LO<km/h> (0 = chua biet)
+volatile int wzLim = 0, wzSpd = -1; volatile uint32_t wzAt = 0;   // tu Waze (HLP "s")
+volatile uint16_t hlpConn = BLE_HS_CONN_HANDLE_NONE;   // ket noi dang bat notify HLP
+int effLimit = 0; char effSrc = 'F';         // gioi han dang dung + nguon: W Waze, O OSM, F co dinh
 uint16_t *iconPx = nullptr;                 // NICON_SLOTS * 1024 diem anh (PSRAM)
 IconSlot iconMeta[NICON_SLOTS];
 int iconRxSlot = -1;
@@ -418,7 +424,8 @@ class ServerCB : public NimBLEServerCallbacks {
   void onDisconnect(NimBLEServer *s, NimBLEConnInfo &info, int reason) override {
     if (connCount > 0) connCount = connCount - 1;
     bleConnected = (connCount > 0);            // truoc day: dat false ngay ca khi ket noi moi van song => ESP32 ngung bao ACK/man hinh
-    if (!bleConnected) { resetRxState(); lyrClear(0); }
+    if (info.getConnHandle() == hlpConn) hlpConn = BLE_HS_CONN_HANDLE_NONE;
+    if (!bleConnected) { resetRxState(); lyrClear(0); osmLim = 0; }
     dirty = true;
     NimBLEDevice::startAdvertising();
   }
@@ -793,7 +800,10 @@ class CfgCB : public NimBLECharacteristicCallbacks {
       volFlashUntil = millis() + 1200; dirty = true;
       return;
     }
-    if (v.size() >= 2 && v[0] == 'L') {                    // L<km/h> = gioi han toc do (0 = tat)
+    if (v.size() >= 2 && v[0] == 'L') {                    // L<km/h> = gioi han co dinh (0 = tat canh bao)
+      if (v[1] == 'R') { limRoad = (v.size() > 2 && v[2] == '1'); dirty = true; return; }
+      if (v[1] == 'M') { limCapMoto = (v.size() > 2 && v[2] == '1'); dirty = true; return; }
+      if (v[1] == 'O') { int n = atoi(v.c_str() + 2); osmLim = (n > 0 && n <= 150) ? n : 0; dirty = true; return; }
       int n = atoi(v.c_str() + 1); spdLimit = (n > 0 && n <= 250) ? n : 0; if (!spdLimit) spdOver = false; dirty = true;
       return;
     }
@@ -831,6 +841,109 @@ void sendView() {
   sendCmd(v);
 }
 
+// =====================================================================
+//     WAZE HUD LINK (HLP/1): Waze ban co HUD Link noi BLE toi ESP32
+// =====================================================================
+// Theo tai lieu HudLink: TX (Android ghi, write with response), RX (notify, CCCD 0x2902), JSON moi dong ket thuc '\n', <= 512 byte.
+// ESP32 gui "dev" ngay khi Android bat notify; tra "pong" cho "ping" (5 s/lan); doc "lim"/"spd" tu tin "s".
+#define HLP_SVC_UUID  "8a7e0001-4d6e-4c48-9a9d-484c504c0001"
+#define HLP_TX_UUID   "8a7e0002-4d6e-4c48-9a9d-484c504c0001"
+#define HLP_RX_UUID   "8a7e0003-4d6e-4c48-9a9d-484c504c0001"
+#define HLP_CAP_UUID  "8a7e0004-4d6e-4c48-9a9d-484c504c0001"
+#define HLP_RING 2048
+NimBLECharacteristic *hlpRx = nullptr;
+static uint8_t hlpRing[HLP_RING];
+static volatile uint16_t hlpHead = 0, hlpTail = 0;
+static volatile bool hlpDevPending = false;
+
+class HlpTxCB : public NimBLECharacteristicCallbacks {        // chi chep vao vong dem roi thoat nhanh (xu ly trong loop)
+  void onWrite(NimBLECharacteristic *c, NimBLEConnInfo &info) override {
+    std::string v = c->getValue();
+    hlpConn = info.getConnHandle();
+    for (size_t i = 0; i < v.size(); i++) {
+      uint16_t nh = (uint16_t)((hlpHead + 1) % HLP_RING);
+      if (nh == hlpTail) break;                                 // day: bo phan con lai (dong hong se duoc bo qua o '\n' ke)
+      hlpRing[hlpHead] = (uint8_t)v[i]; hlpHead = nh;
+    }
+  }
+};
+class HlpRxCB : public NimBLECharacteristicCallbacks {
+  void onSubscribe(NimBLECharacteristic *c, NimBLEConnInfo &info, uint16_t subValue) override {
+    if (subValue & 1) { hlpConn = info.getConnHandle(); hlpDevPending = true; }
+  }
+};
+
+void hlpSend(const char *line) {
+  if (!hlpRx || hlpConn == BLE_HS_CONN_HANDLE_NONE || !bleServer) return;
+  static char fr[520];
+  size_t n = strlen(line); if (n + 1 > sizeof(fr)) return;
+  memcpy(fr, line, n); fr[n++] = '\n';
+  uint16_t mtu = bleServer->getPeerMTU(hlpConn);
+  size_t pay = mtu > 3 ? mtu - 3 : 20;
+  for (size_t off = 0; off < n; off += pay) {
+    size_t k = n - off; if (k > pay) k = pay;
+    bool ok = false;
+    for (int a = 0; a < 3 && !ok; a++) { ok = hlpRx->notify((const uint8_t *)fr + off, k, hlpConn); if (!ok) delay(5); }
+    if (!ok) return;
+  }
+}
+
+// Tim gia tri cua khoa JSON (dang "key" : value), tra con tro toi ky tu dau cua gia tri
+static const char *jVal(const char *s, const char *key) {
+  char k[16]; snprintf(k, sizeof(k), "\"%s\"", key);
+  const char *p = s;
+  while ((p = strstr(p, k)) != nullptr) {
+    const char *q = p + strlen(k);
+    while (*q == ' ' || *q == '\t') q++;
+    if (*q == ':') { q++; while (*q == ' ' || *q == '\t') q++; return q; }
+    p = q;
+  }
+  return nullptr;
+}
+static int jInt(const char *s, const char *key, int def) { const char *q = jVal(s, key); return (q && (*q == '-' || (*q >= '0' && *q <= '9'))) ? atoi(q) : def; }
+static bool jType(const char *s, const char *t) {
+  const char *q = jVal(s, "t"); if (!q || *q != '"') return false;
+  size_t n = strlen(t); return !strncmp(q + 1, t, n) && q[1 + n] == '"';
+}
+
+void hlpLine(const char *ln) {
+  if (jInt(ln, "v", 0) != 1) return;
+  if (jType(ln, "ping")) { hlpSend("{\"v\":1,\"t\":\"pong\"}"); return; }
+  if (jType(ln, "s")) {
+    int lim = jInt(ln, "lim", 0), spd = jInt(ln, "spd", -1);
+    bool first = (wzAt == 0);
+    wzSpd = spd; wzAt = millis();
+    if (lim < 0 || lim > 150) lim = 0;
+    if (lim != wzLim || first) { wzLim = lim; char b[16]; snprintf(b, sizeof(b), "WZ:%d", lim); sendCmd(b); dirty = true; }
+    return;
+  }
+  if (jType(ln, "hi")) { wzAt = 0; wzLim = 0; return; }        // phien moi: xoa trang thai cu
+  if (jType(ln, "bye")) { wzAt = 0; wzLim = 0; sendCmd("WZ:-1"); dirty = true; return; }
+}
+
+void hlpPoll() {
+  static char ln[512]; static int n = 0; static bool ovf = false;
+  if (hlpDevPending) {
+    hlpDevPending = false;
+    char d[300];
+    snprintf(d, sizeof(d), "{\"v\":1,\"t\":\"dev\",\"name\":\"ESP32-NaviMusic\",\"fw\":\"8.28\",\"proto\":[1],"
+             "\"disp\":{\"w\":%d,\"h\":%d,\"color\":1},\"can\":[\"speed\",\"limit\"],"
+             "\"want\":{\"rate\":4,\"fields\":[\"nav\",\"spd\",\"lim\",\"over\"]},\"transport\":\"ble\"}", NAT_W, NAT_H);
+    hlpSend(d);
+  }
+  int budget = 1500;                                              // khong om loop qua lau
+  while (hlpTail != hlpHead && budget-- > 0) {
+    char c = (char)hlpRing[hlpTail]; hlpTail = (uint16_t)((hlpTail + 1) % HLP_RING);
+    if (c == '\n') {
+      if (!ovf && n > 0) { if (ln[n - 1] == '\r') n--; ln[n] = 0; hlpLine(ln); }
+      n = 0; ovf = false;
+    } else if (!ovf) {
+      if (n >= (int)sizeof(ln) - 1) ovf = true; else ln[n++] = c;
+    }
+  }
+  if (wzAt && millis() - wzAt > 3000) { wzAt = 0; wzLim = 0; sendCmd("WZ:-1"); dirty = true; }   // > 3 s khong co tin: mat Waze
+}
+
 void bleInit() {
   NimBLEDevice::init("ESP32-NaviMusic");
   NimBLEDevice::setMTU(247);
@@ -862,10 +975,27 @@ void bleInit() {
   ly->setCallbacks(new LyrCB());
 
   svc->start();
+
+  NimBLEService *hs = srv->createService(HLP_SVC_UUID);           // dich vu Waze HUD Link
+  NimBLECharacteristic *htx = hs->createCharacteristic(HLP_TX_UUID, NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
+  htx->setCallbacks(new HlpTxCB());
+  hlpRx = hs->createCharacteristic(HLP_RX_UUID, NIMBLE_PROPERTY::NOTIFY);
+  hlpRx->setCallbacks(new HlpRxCB());
+  NimBLECharacteristic *hcap = hs->createCharacteristic(HLP_CAP_UUID, NIMBLE_PROPERTY::READ);
+  hcap->setValue(std::string("{\"v\":1,\"caps\":{\"transport\":\"ble\",\"maxFrame\":512}}\n"));
+  hs->start();
+
+  // Goi quang ba chinh (31 byte): co + UUID Waze HUD (Waze loc thiet bi theo UUID nay).
+  // Goi phu (scan response): UUID NaviMusic + ten ngan. App NaviMusic loc theo ca hai.
   NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();
-  adv->addServiceUUID(SVC_UUID);
-  adv->setName("ESP32-NaviMusic");
   adv->enableScanResponse(true);
+  NimBLEAdvertisementData ad, sr;
+  ad.setFlags(0x02);                                  // LE General Discoverable (thu vien tu them BR/EDR not supported)
+  ad.setCompleteServices(NimBLEUUID(HLP_SVC_UUID));
+  sr.setCompleteServices(NimBLEUUID(SVC_UUID));
+  sr.setName("NaviMusic");
+  adv->setAdvertisementData(ad);
+  adv->setScanResponseData(sr);
   adv->start();
 }
 
@@ -2319,7 +2449,16 @@ void drawTopBar(const Gps &g, const char *z) {
     }
   } else if (mapEnabled) {
     char sp[16]; snprintf(sp, sizeof(sp), "%d km/h", (int)(g.speed + 0.5f));
-    txt(sp, SW - 6 - (int)strlen(sp) * 12, 6, 2, spdOver ? C_BAD : C_TXT, 12);
+    int sx = SW - 6 - (int)strlen(sp) * 12;
+    txt(sp, sx, 6, 2, spdOver ? C_BAD : C_TXT, 12);
+    if (effLimit > 0 && effSrc != 'F') {                     // bien gioi han toc do cua duong dang di (Waze / OSM)
+      int cx = sx - 18;
+      gfx->fillCircle(cx, 14, 13, C_BAD);
+      gfx->fillCircle(cx, 14, 10, 0xFFFF);
+      char lb[6]; snprintf(lb, sizeof(lb), "%d", effLimit);
+      txtCenter(lb, cx, 10, 1, 0x0000);
+      if (effSrc == 'W') gfx->fillCircle(cx + 11, 25, 2, 0x07FF);   // cham xanh = so lieu tu Waze
+    }
   }
 }
 
@@ -3318,6 +3457,7 @@ void loop() {
     namesDirty = false;
     prefs.putString("uname", uName); prefs.putString("uf1", uF1); prefs.putString("uf2", uF2);
   }
+  hlpPoll();
   if (pendingIntro > 0) { int ms = pendingIntro; pendingIntro = 0; placeButtons(); drawIntro(ms, T("Xem thu intro")); }
 
   static uint32_t lastSync = 0;
@@ -3499,10 +3639,20 @@ void loop() {
       lastSp = millis();
       float sp; bool ok;
       portENTER_CRITICAL(&mux); sp = gps.speed; ok = gps.valid && (millis() - gps.lastMs < 5000); portEXIT_CRITICAL(&mux);
+      bool wzOk = wzAt && millis() - wzAt < 3000;
+      if (!ok && wzOk && wzSpd >= 0) { sp = (float)wzSpd; ok = true; }      // khong co GPS tu app: dung toc do Waze
+      // Gioi han dang dung: Waze > OpenStreetMap > muc co dinh. Xe may: gioi han theo duong khong vuot muc co dinh.
+      int src = 0; char sc = 'F';
+      if (spdLimit && limRoad) {
+        if (wzOk && wzLim > 0) { src = wzLim; sc = 'W'; }
+        else if (osmLim > 0) { src = osmLim; sc = 'O'; }
+      }
+      int eff = !spdLimit ? 0 : (src ? ((limCapMoto && src > spdLimit) ? spdLimit : src) : spdLimit);
+      if (eff != effLimit || sc != effSrc) { effLimit = eff; effSrc = sc; dirty = true; }
       bool was = spdOver;
-      if (!spdLimit || !ok) { spdOver = false; overSince = 0; }
-      else if (sp > spdLimit) { if (!overSince) overSince = millis(); if (millis() - overSince >= 2000) spdOver = true; }
-      else { overSince = 0; if (sp <= spdLimit - 3) spdOver = false; }
+      if (!eff || !ok) { spdOver = false; overSince = 0; }
+      else if (sp > eff) { if (!overSince) overSince = millis(); if (millis() - overSince >= 2000) spdOver = true; }
+      else { overSince = 0; if (sp <= eff - 3) spdOver = false; }
       if (spdOver != was) dirty = true;
     }
     static bool ph = false;
