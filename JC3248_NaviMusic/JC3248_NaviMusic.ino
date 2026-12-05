@@ -298,6 +298,18 @@ bool limRoad = true, limCapMoto = false;     // CFG LR0/1 = dung gioi han theo d
 // HUD canh bao (Waze): cot ben phai ban do, duoi nut zoom. CFG LH<mask> chon muc hien:
 //  1 bien gioi han | 2 camera | 4 canh sat | 8 su co / nguy hiem | 16 bien bao | 32 vung cam vuot
 uint8_t hudMask = 63;
+// "Nghe gan day" (man nhac): app gui tung hang RR<i>|<n>|<ten>|<ca si>|<app>; ESP32 xin bang CTRL RECENT:<n>, phat bang RPLAY:<i>
+struct RecSong { char t[40]; char a[32]; char app[16]; };
+RecSong rec[4]; volatile int recN = -1;      // -1 = chua tai / dang tai
+bool recOpen = false; uint32_t recAskAt = 0;
+#define REC_PX 8
+#define REC_PY 62
+#define REC_PW 304
+#define REC_PH 280
+#define REC_ROW_Y(i) (REC_PY + 34 + (i) * 58)
+#define REC_LX 296
+#define REC_LW 136
+#define REC_LROW_Y(i) (130 + (i) * 29)
 struct HAlert { int16_t k; int16_t v; int32_t d; };
 HAlert hal[3]; volatile int halN = 0; volatile uint32_t halAt = 0;        // tu app (Waze Mod lien ket app), CFG WA
 volatile int halAvg = 0, halAvgL = 0;
@@ -753,6 +765,19 @@ static void parseWA(const char *src, HAlert *t, int &n, int &av, int &al) {
 class CfgCB : public NimBLECharacteristicCallbacks {
   void onWrite(NimBLECharacteristic *c, NimBLEConnInfo &info) override {
     std::string v = c->getValue();
+    if (v.size() >= 3 && v[0] == 'R' && v[1] == 'R') {     // RR<i>|<n>|<ten bai>|<ca si>|<app>
+      std::string f[5]; int k = 0;
+      for (size_t j = 2; j < v.size(); j++) { if (v[j] == '|') { if (++k >= 5) break; } else f[k] += v[j]; }
+      int i = atoi(f[0].c_str()), n = atoi(f[1].c_str());
+      if (n < 0) n = 0; if (n > 4) n = 4;
+      if (i >= 0 && i < 4 && n > 0) {
+        cleanCopy(rec[i].t, sizeof(rec[i].t), f[2], true);
+        cleanCopy(rec[i].a, sizeof(rec[i].a), f[3], false);
+        cleanCopy(rec[i].app, sizeof(rec[i].app), f[4], false);
+      }
+      recN = n; dirty = true;
+      return;
+    }
     if (v.size() >= 2 && v[0] == 'A') {                    // ---- AOD ----
       const char *a = v.c_str() + 2;
       switch (v[1]) {
@@ -960,7 +985,7 @@ void hlpPoll() {
   if (hlpDevPending) {
     hlpDevPending = false;
     char d[360];
-    snprintf(d, sizeof(d), "{\"v\":1,\"t\":\"dev\",\"name\":\"ESP32-NaviMusic\",\"fw\":\"8.33\",\"proto\":[1],"
+    snprintf(d, sizeof(d), "{\"v\":1,\"t\":\"dev\",\"name\":\"ESP32-NaviMusic\",\"fw\":\"8.34\",\"proto\":[1],"
              "\"disp\":{\"w\":%d,\"h\":%d,\"color\":1},\"can\":[\"speed\",\"limit\",\"alerts\",\"avgzone\"],"
              "\"want\":{\"rate\":4,\"fields\":[\"nav\",\"spd\",\"lim\",\"over\",\"alr\",\"alrD\",\"alrV\",\"avg\",\"avgL\"]},\"transport\":\"ble\"}", NAT_W, NAT_H);
     hlpSend(d);
@@ -1407,6 +1432,8 @@ static bool touchPopStroke(Stroke &st) {
   return ok;
 }
 static void lyChipRect(int &x, int &y, int &w, int &h);
+static void recChipRect(int &x, int &y, int &w, int &h);
+static void recAsk(int n);
 
 void shadeTouch(bool t, int x, int y);
 bool swipeDownCheck(bool t, int x, int y);
@@ -1517,6 +1544,35 @@ void handleTouch() {
   while (touchPopStroke(st)) {
     if ((int32_t)(st.t0 - strokeCut) <= 0 || viewMap) continue;
     bool inCover = land ? (st.x0 < 288 && st.y0 >= 28) : (st.y0 >= 28 && st.y0 < 348);
+    {                                                // ---- Nghe gan day ----
+      int sdx = st.x1 - st.x0, sdy = st.y1 - st.y0;
+      bool tap = st.maxd < 25 && st.t1 - st.t0 < 600;
+      bool hswipe = abs(sdx) > 60 && abs(sdx) > 2 * abs(sdy) && st.t1 - st.t0 < 1200;
+      if (!land) {
+        int cx, cy, cw, ch; recChipRect(cx, cy, cw, ch);
+        if (st.x0 >= cx - 6 && st.x0 < cx + cw + 6 && st.y0 >= cy - 6 && st.y0 < cy + ch + 6) {
+          if (tap) { recOpen = !recOpen; if (recOpen) recAsk(4); dirty = true; tapN = 0; }
+          continue;
+        }
+        if (recOpen && inCover) {                    // bang dang mo: moi cham/vuot tren anh bia thuoc ve bang
+          tapN = 0;
+          if (hswipe) recAsk(4);
+          else if (tap) {
+            bool inPanel = st.x0 >= REC_PX && st.x0 < REC_PX + REC_PW && st.y0 >= REC_PY && st.y0 < REC_PY + REC_PH;
+            if (!inPanel) recOpen = false;
+            else for (int i = 0; i < recN && i < 4; i++)
+              if (st.y0 >= REC_ROW_Y(i) && st.y0 < REC_ROW_Y(i) + 52) { char b[16]; snprintf(b, sizeof(b), "RPLAY:%d", i); sendCmd(b); recOpen = false; break; }
+          }
+          dirty = true;
+          continue;
+        }
+      } else if (st.x0 >= REC_LX && st.x0 < REC_LX + REC_LW && st.y0 >= 114 && st.y0 < REC_LROW_Y(3)) {
+        if (hswipe) recAsk(3);
+        else if (tap) for (int i = 0; i < recN && i < 3; i++)
+          if (st.y0 >= REC_LROW_Y(i) && st.y0 < REC_LROW_Y(i) + 26) { char b[16]; snprintf(b, sizeof(b), "RPLAY:%d", i); sendCmd(b); break; }
+        continue;
+      }
+    }
     if (inCover && lyrAvail) {                     // cham vao chip "Lyrics": bat/tat loi (cung doc tu hang doi => khong lot)
       int cx, cy, cw, ch; lyChipRect(cx, cy, cw, ch);
       if (st.x0 >= cx - 8 && st.x0 < cx + cw + 8 && st.y0 >= cy - 8 && st.y0 < cy + ch + 8) {
@@ -2718,6 +2774,50 @@ static void lyDrawChip() {
 
 // Cham vao chip: tra ve true neu da xu ly
 
+// ---------------- NGHE GAN DAY ----------------
+// Doc: chip "Gan day" goc tren trai anh bia + bang 4 bai de len anh bia. Ngang: 3 bai luon hien o cot phai.
+static void recChipRect(int &x, int &y, int &w, int &h) { x = 8; y = 36; w = 74; h = 22; }
+static void recDrawChip() {
+  int x, y, w, h; recChipRect(x, y, w, h);
+  gfx->fillRoundRect(x, y, w, h, 11, recOpen ? C_ACC : 0x2104);
+  gfx->drawRoundRect(x, y, w, h, 11, recOpen ? C_TXT : C_DIM);
+  txtCenter(langEn ? "Recent" : "Gan day", x + w / 2, y + 7, 1, C_TXT);
+}
+static void recRowText(const RecSong &r, char *line2, size_t n) {
+  if (r.a[0] && r.app[0]) snprintf(line2, n, "%s - %s", r.a, r.app);
+  else snprintf(line2, n, "%s", r.a[0] ? r.a : r.app);
+}
+static void recDrawPanel() {
+  gfx->fillRoundRect(REC_PX, REC_PY, REC_PW, REC_PH, 10, 0x10A2);
+  gfx->drawRoundRect(REC_PX, REC_PY, REC_PW, REC_PH, 10, C_DIM);
+  txt(langEn ? "Recently played" : "Nghe gan day", REC_PX + 10, REC_PY + 8, 2, C_TXT, 20);
+  if (recN < 0) { txtCenter(langEn ? "Loading..." : "Dang tai...", 160, REC_PY + 120, 2, C_DIM); return; }
+  if (recN == 0) { txtCenter(langEn ? "No songs yet" : "Chua co bai nao", 160, REC_PY + 120, 2, C_DIM); return; }
+  for (int i = 0; i < recN && i < 4; i++) {
+    int ry = REC_ROW_Y(i), x = REC_PX;
+    gfx->fillRoundRect(x + 6, ry, REC_PW - 12, 52, 8, C_BTN);
+    gfx->fillRoundRect(x + 12, ry + 6, 40, 40, 6, 0x4A69);
+    char nb[4]; snprintf(nb, sizeof(nb), "%d", i + 1); txtCenter(nb, x + 32, ry + 18, 2, C_TXT);
+    txt(rec[i].t, x + 60, ry + 10, 2, C_TXT, 16);
+    char l2[64]; recRowText(rec[i], l2, sizeof(l2)); txt(l2, x + 60, ry + 32, 1, C_DIM, 34);
+    gfx->fillCircle(x + REC_PW - 26, ry + 26, 14, C_ACC);
+    gfx->fillTriangle(x + REC_PW - 31, ry + 18, x + REC_PW - 31, ry + 34, x + REC_PW - 18, ry + 26, C_TXT);
+  }
+  txtCenter(langEn ? "Swipe: more songs  -  Tap outside: close" : "Vuot ngang: doi bai  -  Cham ngoai: dong", 160, REC_PY + REC_PH - 12, 1, C_DIM);
+}
+static void recDrawLand() {
+  txt(langEn ? "RECENTLY PLAYED" : "NGHE GAN DAY", REC_LX + 2, 118, 1, C_DIM, 22);
+  if (recN <= 0) { txt(recN < 0 ? (langEn ? "Loading..." : "Dang tai...") : (langEn ? "No songs yet" : "Chua co bai nao"), REC_LX + 6, 140, 1, C_DIM, 22); return; }
+  for (int i = 0; i < recN && i < 3; i++) {
+    int ry = REC_LROW_Y(i);
+    gfx->fillRoundRect(REC_LX, ry, REC_LW, 26, 5, C_BTN);
+    txt(rec[i].t, REC_LX + 6, ry + 4, 1, C_TXT, 19);
+    char l2[64]; recRowText(rec[i], l2, sizeof(l2)); txt(l2, REC_LX + 6, ry + 15, 1, C_DIM, 19);
+    gfx->fillTriangle(REC_LX + REC_LW - 12, ry + 7, REC_LX + REC_LW - 12, ry + 19, REC_LX + REC_LW - 4, ry + 13, C_ACC);
+  }
+}
+static void recAsk(int n) { recN = -1; recAskAt = millis(); char b[16]; snprintf(b, sizeof(b), "RECENT:%d", n); sendCmd(b); dirty = true; }
+
 // ---------------- MAN HINH NHAC: anh bia bai dang phat + dieu khien ----------------
 void renderMusic(const Gps &g, const Media &m, const Nav &nv, bool navOn, bool iconOk) {
   char nx[230];
@@ -2736,6 +2836,8 @@ void renderMusic(const Gps &g, const Media &m, const Nav &nv, bool navOn, bool i
     drawMarquee(1, m.artist, 6, 374, SW - 12, 2, C_DIM, C_PANEL, 0);
     drawMarquee(2, nx, 6, 402, SW - 12 - 44, 1, C_ACC, C_PANEL, 0);
     if (lyrAvail && lyrPool && lyrImg) { if (lyrOn) lyBlit(0, 28); lyDrawChip(); }
+    recDrawChip();
+    if (recOpen) recDrawPanel();
   } else {
     gfx->fillScreen(C_PANEL);
     if (haveCover && coverFrame) gfx->draw16bitRGBBitmap(0, 28, coverFrame, coverW, coverH);
@@ -2748,6 +2850,8 @@ void renderMusic(const Gps &g, const Media &m, const Nav &nv, bool navOn, bool i
     drawMarquee(1, m.artist, 298, 76, SW - 302, 1, C_DIM, C_PANEL, 292);
     drawMarquee(2, nx, 298, 100, SW - 302, 1, C_ACC, C_PANEL, 292);
     if (lyrAvail && lyrPool && lyrImg) { if (lyrOn) lyBlit(0, 28); lyDrawChip(); }
+    if (bleConnected && (recN < 0 || recAskAt == 0) && millis() - recAskAt > 5000) recAsk(3);   // ngang: tu tai danh sach
+    recDrawLand();
   }
   drawTopBar(g, "");
   if (navOn) drawNavBanner(nv, iconOk);
