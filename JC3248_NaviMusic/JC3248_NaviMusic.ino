@@ -2440,7 +2440,7 @@ void drawTopBar(const Gps &g, const char *z) {
     gfx->fillRoundRect(60, 5, 30, 18, 8, C_ACC);
     txtCenter(nb, 75, 10, 1, C_TXT);
   }
-  txt(z, 206, 10, 1, C_DIM, 6);
+  (void)z;                                           // bo nhan zoom (Z14) o thanh tren: de cho bien toc do
   if (deskOn && !viewMap) {                          // che do Ban (o nha): gio + thoi tiet + AQI thay cho toc do
     int xr = SW - 6, hh, mm;
     if (deskNowHM(hh, mm)) { char tb[8]; snprintf(tb, sizeof(tb), "%02d:%02d", hh, mm); xr -= 60; txt(tb, xr, 6, 2, C_TXT, 5); xr -= 10; }
