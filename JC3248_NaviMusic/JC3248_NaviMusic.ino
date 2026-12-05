@@ -138,7 +138,7 @@ struct Nav {
   bool active = false;
   int code = 9;
   char text[100];
-  char dist[28];
+  char dist[64];                        // dong chu to (khoang cach, hoac ca cau "Head southeast toward ..." khi chua co khoang cach)
   char extra[72];
   uint32_t ms = 0;
 };
@@ -295,6 +295,13 @@ bool callOn = false; uint32_t callAt = 0; char callApp[16] = "", callName[44] = 
 int spdLimit = 0; bool spdOver = false;
 // Gioi han theo duong: Waze HUD Link (HLP/1 qua BLE) > Waze Mod lien ket app (CFG LW) > muc co dinh
 bool limRoad = true, limCapMoto = false;     // CFG LR0/1 = dung gioi han theo duong; LM0/1 = xe may: khong vuot muc co dinh
+// HUD canh bao (Waze): cot ben phai ban do, duoi nut zoom. CFG LH<mask> chon muc hien:
+//  1 bien gioi han | 2 camera | 4 canh sat | 8 su co / nguy hiem | 16 bien bao | 32 vung cam vuot
+uint8_t hudMask = 63;
+struct HAlert { int16_t k; int16_t v; int32_t d; };
+HAlert hal[3]; volatile int halN = 0; volatile uint32_t halAt = 0;        // tu app (Waze Mod lien ket app), CFG WA
+volatile int halAvg = 0, halAvgL = 0;
+volatile int wzAlr = 0, wzAlrD = -1, wzAlrV = 0, wzAvg = 0, wzAvgL = 0;   // tu HUD Link (HLP)
 volatile int appWzLim = 0;                   // CFG LW<km/h>: app doc tu Waze Mod (lien ket app, AIDL); 0 = khong co
 volatile int wzLim = 0, wzSpd = -1; volatile uint32_t wzAt = 0;   // tu Waze (HLP "s")
 volatile uint16_t hlpConn = BLE_HS_CONN_HANDLE_NONE;   // ket noi dang bat notify HLP
@@ -730,6 +737,19 @@ static void blInit() { ledcSetup(0, 5000, 8); ledcAttachPin(PIN_BL, 0); ledcWrit
 static void blSet(uint8_t duty) { ledcWrite(0, duty); }
 #endif
 
+// "k,d,v;k,d,v|avg,avgL" -> toi da 3 canh bao + vung cam vuot
+static void parseWA(const char *src, HAlert *t, int &n, int &av, int &al) {
+  char b[160]; strncpy(b, src, sizeof(b) - 1); b[sizeof(b) - 1] = 0;
+  n = 0; av = 0; al = 0;
+  char *bar = strchr(b, '|');
+  if (bar) { *bar = 0; sscanf(bar + 1, "%d,%d", &av, &al); }
+  char *save = nullptr;
+  for (char *tok = strtok_r(b, ";", &save); tok && n < 3; tok = strtok_r(nullptr, ";", &save)) {
+    int k = 0, vv = 0; long d = -1;
+    if (sscanf(tok, "%d,%ld,%d", &k, &d, &vv) >= 2 && k > 0) { t[n].k = (int16_t)k; t[n].d = (int32_t)d; t[n].v = (int16_t)vv; n++; }
+  }
+}
+
 class CfgCB : public NimBLECharacteristicCallbacks {
   void onWrite(NimBLECharacteristic *c, NimBLEConnInfo &info) override {
     std::string v = c->getValue();
@@ -778,6 +798,16 @@ class CfgCB : public NimBLECharacteristicCallbacks {
       return;
     }
     if (v.size() >= 2 && v[0] == 'K') { if (v[1] == '1') deskReq = true; else deskOffReq = true; return; }   // K1/K0 = bat/tat che do Ban
+    if (v.size() >= 2 && v[0] == 'W' && v[1] == 'A') {      // WA<k,d,v;k,d,v;...>|<vung cam vuot 0/1>,<met con lai> (Waze Mod, gan -> xa)
+      HAlert t[3]; int n = 0, av = 0, al = 0;
+      parseWA(v.c_str() + 2, t, n, av, al);
+      portENTER_CRITICAL(&mux);
+      for (int i = 0; i < n; i++) hal[i] = t[i];
+      halN = n; halAvg = av; halAvgL = al; halAt = millis();
+      portEXIT_CRITICAL(&mux);
+      dirty = true;
+      return;
+    }
     if (v.size() >= 2 && v[0] == 'W') {                    // W<nhiet do>|<ma thoi tiet WMO>|<AQI>
       int t = -99, c = -1, a = -1;
       sscanf(v.c_str() + 1, "%d|%d|%d", &t, &c, &a);
@@ -803,6 +833,7 @@ class CfgCB : public NimBLECharacteristicCallbacks {
     if (v.size() >= 2 && v[0] == 'L') {                    // L<km/h> = gioi han co dinh (0 = tat canh bao)
       if (v[1] == 'R') { limRoad = (v.size() > 2 && v[2] == '1'); dirty = true; return; }
       if (v[1] == 'M') { limCapMoto = (v.size() > 2 && v[2] == '1'); dirty = true; return; }
+      if (v[1] == 'H') { hudMask = (uint8_t)atoi(v.c_str() + 2); dirty = true; return; }
       if (v[1] == 'W') { int n = atoi(v.c_str() + 2); appWzLim = (n > 0 && n <= 150) ? n : 0; dirty = true; return; }
       int n = atoi(v.c_str() + 1); spdLimit = (n > 0 && n <= 250) ? n : 0; if (!spdLimit) spdOver = false; dirty = true;
       return;
@@ -913,6 +944,9 @@ void hlpLine(const char *ln) {
     int lim = jInt(ln, "lim", 0), spd = jInt(ln, "spd", -1);
     bool first = (wzAt == 0);
     wzSpd = spd; wzAt = millis();
+    int a1 = jInt(ln, "alr", 0), a2 = jInt(ln, "alrD", -1), a3 = jInt(ln, "alrV", 0), a4 = jInt(ln, "avg", 0), a5 = jInt(ln, "avgL", 0);
+    if (a1 != wzAlr || a2 != wzAlrD || a3 != wzAlrV || a4 != wzAvg || a5 != wzAvgL) dirty = true;
+    wzAlr = a1; wzAlrD = a2; wzAlrV = a3; wzAvg = a4; wzAvgL = a5;
     if (lim < 0 || lim > 150) lim = 0;
     if (lim != wzLim || first) { wzLim = lim; char b[16]; snprintf(b, sizeof(b), "WZ:%d", lim); sendCmd(b); dirty = true; }
     return;
@@ -925,10 +959,10 @@ void hlpPoll() {
   static char ln[512]; static int n = 0; static bool ovf = false;
   if (hlpDevPending) {
     hlpDevPending = false;
-    char d[300];
-    snprintf(d, sizeof(d), "{\"v\":1,\"t\":\"dev\",\"name\":\"ESP32-NaviMusic\",\"fw\":\"8.30\",\"proto\":[1],"
-             "\"disp\":{\"w\":%d,\"h\":%d,\"color\":1},\"can\":[\"speed\",\"limit\"],"
-             "\"want\":{\"rate\":4,\"fields\":[\"nav\",\"spd\",\"lim\",\"over\"]},\"transport\":\"ble\"}", NAT_W, NAT_H);
+    char d[360];
+    snprintf(d, sizeof(d), "{\"v\":1,\"t\":\"dev\",\"name\":\"ESP32-NaviMusic\",\"fw\":\"8.33\",\"proto\":[1],"
+             "\"disp\":{\"w\":%d,\"h\":%d,\"color\":1},\"can\":[\"speed\",\"limit\",\"alerts\",\"avgzone\"],"
+             "\"want\":{\"rate\":4,\"fields\":[\"nav\",\"spd\",\"lim\",\"over\",\"alr\",\"alrD\",\"alrV\",\"avg\",\"avgL\"]},\"transport\":\"ble\"}", NAT_W, NAT_H);
     hlpSend(d);
   }
   int budget = 1500;                                              // khong om loop qua lau
@@ -941,6 +975,7 @@ void hlpPoll() {
       if (n >= (int)sizeof(ln) - 1) ovf = true; else ln[n++] = c;
     }
   }
+  if (halAt && millis() - halAt > 6000) { halAt = 0; dirty = true; }          // canh bao tu app cu qua: an
   if (wzAt && millis() - wzAt > 3000) { wzAt = 0; wzLim = 0; sendCmd("WZ:-1"); dirty = true; }   // > 3 s khong co tin: mat Waze
 }
 
@@ -2458,14 +2493,7 @@ void drawTopBar(const Gps &g, const char *z) {
     char sp[16]; snprintf(sp, sizeof(sp), "%d km/h", (int)(g.speed + 0.5f));
     int sx = SW - 6 - (int)strlen(sp) * 12;
     txt(sp, sx, 6, 2, spdOver ? C_BAD : C_TXT, 12);
-    if (effLimit > 0 && effSrc != 'F') {                     // bien gioi han toc do cua duong dang di (Waze)
-      int cx = sx - 18;
-      gfx->fillCircle(cx, 14, 13, C_BAD);
-      gfx->fillCircle(cx, 14, 10, 0xFFFF);
-      char lb[6]; snprintf(lb, sizeof(lb), "%d", effLimit);
-      txtCenter(lb, cx, 10, 1, 0x0000);
-      if (effSrc == 'W') gfx->fillCircle(cx + 11, 25, 2, 0x07FF);   // cham xanh = so lieu tu Waze
-    }
+    (void)sx;                                                // bien toc do da chuyen xuong cot HUD ben phai ban do
   }
 }
 
@@ -2741,6 +2769,138 @@ void renderMusic(const Gps &g, const Media &m, const Nav &nv, bool navOn, bool i
 }
 
 // ---------------- MAN HINH BAN DO ----------------
+// =====================================================================
+//   HUD CANH BAO WAZE: cot ben phai ban do (duoi nut zoom); ngang = hang ngang duoi nut zoom
+// =====================================================================
+#define HUD_W 46
+#define HUD_H 52
+static uint8_t hudCat(int k) {              // nhom de bat/tat theo hudMask
+  if (k == 2 || k == 3 || (k >= 40 && k <= 46)) return 2;            // camera
+  if (k == 1) return 4;                                               // canh sat
+  if ((k >= 4 && k <= 7) || (k >= 13 && k <= 18) || (k >= 47 && k <= 55) || (k >= 61 && k <= 64) || k >= 76) return 8;   // su co / nguy hiem
+  return 16;                                                          // bien bao (doi toc do, cam vuot, cam re, duong sat, tram thu phi, ...)
+}
+static void hudDist(int x, int y, long d, uint16_t col) {
+  if (d < 0) return;
+  char b[12];
+  if (d < 1000) snprintf(b, sizeof(b), "%ldm", d < 100 ? d : (d + 5) / 10 * 10);
+  else snprintf(b, sizeof(b), "%ld.%ldkm", d / 1000, (d % 1000) / 100);
+  txtCenter(b, x + HUD_W / 2, y + HUD_H - 11, 1, col);
+}
+static void hudRing(int cx, int cy, int r, uint16_t ring) { gfx->fillCircle(cx, cy, r, ring); gfx->fillCircle(cx, cy, r - 3, 0xFFFF); }
+static void hudNum(int cx, int cy, int n) {
+  char b[6]; snprintf(b, sizeof(b), "%d", n);
+  uint8_t sz = (n < 100) ? 2 : 1;
+  txtCenter(b, cx, cy - 4 * sz + (sz == 2 ? 1 : 0), sz, 0x0000);
+}
+static void hudTri(int cx, int cy, const char *sym) {          // tam giac canh bao vang
+  gfx->fillTriangle(cx, cy - 14, cx - 15, cy + 12, cx + 15, cy + 12, 0x0000);
+  gfx->fillTriangle(cx, cy - 10, cx - 12, cy + 10, cx + 12, cy + 10, 0xFEA0);
+  txtCenter(sym, cx, cy - 2, 1, 0x0000);
+}
+static void hudSlash(int cx, int cy, int r) { for (int t = -1; t <= 1; t++) gfx->drawLine(cx - r + 3 + t, cy - r + 3, cx + r - 3 + t, cy + r - 3, C_BAD); }
+static void hudCars(int cx, int cy, uint16_t a, uint16_t b) { gfx->fillRoundRect(cx - 9, cy - 5, 7, 11, 2, a); gfx->fillRoundRect(cx + 2, cy - 5, 7, 11, 2, b); }
+
+// Ve 1 o canh bao (bieu tuong + khoang cach)
+static void hudAlert(int x, int y, int k, long d, int v) {
+  int cx = x + HUD_W / 2, cy = y + 19;
+  gfx->fillRoundRect(x, y, HUD_W, HUD_H, 8, C_PANEL);
+  uint8_t c = hudCat(k);
+  uint16_t dc = C_TXT;
+  if (c == 2) {                                           // camera: than may + ong kinh
+    gfx->drawRoundRect(x, y, HUD_W, HUD_H, 8, 0xFD20);
+    gfx->fillRect(cx - 5, cy - 11, 10, 4, C_TXT);
+    gfx->fillRoundRect(cx - 13, cy - 8, 26, 18, 3, C_TXT);
+    gfx->fillCircle(cx, cy + 1, 6, 0x0000); gfx->fillCircle(cx, cy + 1, 3, 0x7BEF);
+    if (k == 3) gfx->fillCircle(cx + 9, cy - 4, 2, C_BAD);           // camera den do
+    dc = 0xFD20;
+  } else if (k == 1) {                                    // canh sat
+    gfx->fillCircle(cx, cy, 14, 0x041F);
+    txtCenter("CSGT", cx, cy - 3, 1, 0xFFFF);
+  } else if (k == 8 || k == 22) {                         // bien doi toc do: so moi / het han che
+    hudRing(cx, cy, 15, k == 8 ? C_BAD : 0x7BEF);
+    if (k == 8 && v > 0) hudNum(cx, cy, v); else if (k == 22) gfx->drawLine(cx - 9, cy + 9, cx + 9, cy - 9, 0x0000);
+  } else if (k == 9 || k == 10) {                         // cam vuot / het cam vuot
+    hudRing(cx, cy, 15, k == 9 ? C_BAD : 0x7BEF);
+    hudCars(cx, cy, k == 9 ? 0x0000 : 0x7BEF, k == 9 ? C_BAD : 0x7BEF);
+    if (k == 10) gfx->drawLine(cx - 9, cy + 9, cx + 9, cy - 9, 0x0000);
+  } else if (k == 7 || k == 38) {                         // duong cam / dong
+    gfx->fillCircle(cx, cy, 14, C_BAD); gfx->fillRect(cx - 9, cy - 2, 18, 5, 0xFFFF);
+  } else if (k == 75) {                                   // den giao thong
+    gfx->fillRoundRect(cx - 7, cy - 15, 14, 30, 4, 0x0000);
+    gfx->fillCircle(cx, cy - 9, 3, C_BAD); gfx->fillCircle(cx, cy, 3, 0xFEA0); gfx->fillCircle(cx, cy + 9, 3, 0x07E0);
+  } else if (k == 12) {                                   // tram thu phi
+    gfx->fillRoundRect(cx - 14, cy - 11, 28, 22, 4, 0x041F); txtCenter("$", cx, cy - 7, 2, 0xFFFF);
+  } else if (k >= 19 && k <= 21) {                        // tram dung nghi / lot ra
+    gfx->fillRoundRect(cx - 14, cy - 11, 28, 22, 4, 0x041F); txtCenter(k == 19 ? "EXIT" : "P", cx, cy - (k == 19 ? 3 : 7), k == 19 ? 1 : 2, 0xFFFF);
+  } else if (k == 23 || k == 24) {                        // khu dan cu
+    gfx->fillRoundRect(cx - 15, cy - 11, 30, 22, 3, k == 23 ? 0x041F : 0x7BEF); txtCenter("KDC", cx, cy - 3, 1, 0xFFFF);
+  } else if (k >= 28 && k <= 31) {                        // cam re trai/phai/quay dau/di thang
+    hudRing(cx, cy, 15, C_BAD);
+    txtCenter(k == 28 ? "<" : (k == 29 ? ">" : (k == 30 ? "U" : "^")), cx, cy - 7, 2, 0x0000);
+    hudSlash(cx, cy, 15);
+  } else if (k >= 32 && k <= 34) {                        // bat buoc di thang/re phai/re trai
+    gfx->fillCircle(cx, cy, 15, 0x041F);
+    txtCenter(k == 32 ? "^" : (k == 33 ? ">" : "<"), cx, cy - 7, 2, 0xFFFF);
+  } else if (k == 26 || k == 27 || k == 35 || k == 36) {  // cam / lan o to, xe may
+    bool ban = (k == 26 || k == 27);
+    if (ban) hudRing(cx, cy, 15, C_BAD); else gfx->fillCircle(cx, cy, 15, 0x041F);
+    txtCenter((k == 26 || k == 35) ? "OTO" : "XM", cx, cy - 3, 1, ban ? 0x0000 : 0xFFFF);
+    if (ban) hudSlash(cx, cy, 15);
+  } else if (k == 37) {                                   // duong mot chieu
+    gfx->fillRoundRect(cx - 15, cy - 9, 30, 18, 3, 0x041F); txtCenter("->", cx, cy - 7, 2, 0xFFFF);
+  } else if (k == 39 || (k >= 65 && k <= 74) || k == 25) { // bien cam ket hop / het moi lenh cam
+    hudRing(cx, cy, 15, k == 25 ? 0x7BEF : C_BAD); hudSlash(cx, cy, 15);
+  } else if (k == 11) hudTri(cx, cy, "X");                // duong sat
+  else if (k == 56) hudTri(cx, cy, "^");                  // go giam toc
+  else if (k == 6) hudTri(cx, cy, "=");                   // ket xe
+  else hudTri(cx, cy, "!");                               // nguy hiem / tai nan / truong hoc / ... (ma moi chua biet cung vao day)
+  hudDist(x, y, d, dc);
+}
+
+static void hudLimitBox(int x, int y, int lim, bool over) {
+  int cx = x + HUD_W / 2, cy = y + 23;
+  gfx->fillRoundRect(x, y, HUD_W, HUD_H, 8, over && ((millis() / 500) & 1) ? C_BAD : C_PANEL);
+  hudRing(cx, cy, 20, C_BAD);
+  hudNum(cx, cy, lim);
+}
+
+static void hudAvgBox(int x, int y, long rem) {            // vung cam vuot (Waze goi la vung toc do trung binh)
+  int cx = x + HUD_W / 2, cy = y + 19;
+  gfx->fillRoundRect(x, y, HUD_W, HUD_H, 8, C_PANEL);
+  hudRing(cx, cy, 15, C_BAD); hudCars(cx, cy, 0x0000, C_BAD);
+  hudDist(x, y, rem, C_TXT);
+}
+
+// Danh sach o can ve (toi da 3): bien gioi han, vung cam vuot, canh bao gan nhat
+void drawHud() {
+  struct It { uint8_t t; int k; long d; int v; } it[3]; int n = 0;
+  uint32_t now = millis();
+  if ((hudMask & 1) && effLimit > 0 && effSrc == 'W') { it[n].t = 0; it[n].k = effLimit; n++; }
+  HAlert a[3]; int an = 0, av = 0; long al = 0;
+  portENTER_CRITICAL(&mux);
+  if (halAt && now - halAt < 6000) { an = halN; for (int i = 0; i < an; i++) a[i] = hal[i]; av = halAvg; al = halAvgL; }
+  portEXIT_CRITICAL(&mux);
+  if (!an && !av && wzAt && now - wzAt < 3000) {          // HUD Link (HLP): chi co canh bao gan nhat
+    if (wzAlr > 0) { a[0].k = (int16_t)wzAlr; a[0].d = wzAlrD; a[0].v = (int16_t)wzAlrV; an = 1; }
+    av = wzAvg; al = wzAvgL;
+  }
+  if ((hudMask & 32) && av && n < 3) { it[n].t = 1; it[n].d = al; n++; }
+  for (int i = 0; i < an && n < 3; i++) {
+    if (!(hudMask & hudCat(a[i].k))) continue;
+    if (a[i].k == 9 && av) continue;                      // da hien vung cam vuot
+    it[n].t = 2; it[n].k = a[i].k; it[n].d = a[i].d; it[n].v = a[i].v; n++;
+  }
+  for (int i = 0; i < n; i++) {
+    int x, y;
+    if (!land) { x = SW - HUD_W - 5; y = 206 + i * (HUD_H + 2); }          // doc: cot duoi nut "-" (y 206..366, ban do toi 370)
+    else { x = SW - HUD_W - 5 - i * (HUD_W + 4); y = 206; }                 // ngang: hang duoi nut "-" (y 206..258, ban do toi 268)
+    if (it[i].t == 0) hudLimitBox(x, y, it[i].k, spdOver);
+    else if (it[i].t == 1) hudAvgBox(x, y, it[i].d);
+    else hudAlert(x, y, it[i].k, it[i].d, it[i].v);
+  }
+}
+
 void renderMap(const Gps &g, const Media &m, const Nav &nv, bool navOn, bool iconOk) {
   bool drawn = false;
   float vb = 0;
@@ -2818,6 +2978,7 @@ void renderMap(const Gps &g, const Media &m, const Nav &nv, bool navOn, bool ico
   if (navOn) drawNavBanner(nv, iconOk);
   drawBtn(btns[5], "+");
   drawBtn(btns[6], "-");
+  drawHud();
 
   char nx[130];
   snprintf(nx, sizeof(nx), langEn ? "Next: %s - %s" : "Tiep: %s - %s", m.nTitle, m.nArtist);
