@@ -43,7 +43,7 @@
     Chip "Lyrics" o goc tren phai anh bia (chi hien khi bai co loi co thoi gian); cham chip = bat/tat loi tren vung anh bia. Font co dau tieng Viet nhung trong ma nguon.
   POPUP/DO SANG: CFG QP1/QP0 = bat/tat popup thong bao ; QD<giay> ; QB<20..100> = do sang ; QT<mask> = 4 nut chinh cua bang (7 nut)
     CTRL them: POP:<popup 0|1>   (moi 10 giay hoac khi doi)
-  THONG BAO/CUOC GOI/TOC DO (v8.27, v8.28 them Waze HUD Link + OSM: CFG LR/LM/LO, CTRL WZ:): CFG L<km/h> gioi han toc do (0 tat); NOTIF S|id,id = dong bo, K|app|ten = cuoc goi, KX = het
+  THONG BAO/CUOC GOI/TOC DO (v8.27, v8.28 them Waze HUD Link; v8.30 bo OSM: CFG LR/LM/LW, CTRL WZ:): CFG L<km/h> gioi han toc do (0 tat); NOTIF S|id,id = dong bo, K|app|ten = cuoc goi, KX = het
     CTRL them: NDEL:<id[,id]> / NCLR (xoa tren ESP32), CALLA / CALLD (nghe / tu choi)
   CHE DO BAN (v8.24): CFG K1/K0 bat/tat (AOD kieu 2), W<nhiet>|<ma WMO>|<AQI> = thoi tiet
   NGU NHE (v8.23): CFG ZE0/1 bat/tat tu ngu, ZD<phut> ngu sau khi mat ket noi, ZI<phut> ngu khi khong cham (0 = tat), ZS ngu ngay, ZW thuc
@@ -293,13 +293,12 @@ uint32_t fastUntil = 0;                      // tam thoi ve nhanh (30 ms) khi da
 bool callOn = false; uint32_t callAt = 0; char callApp[16] = "", callName[44] = "";
 // Canh bao toc do: app gui gioi han (km/h) theo loai xe; 0 = tat
 int spdLimit = 0; bool spdOver = false;
-// Gioi han theo duong (v8.28): Waze HUD Link (HLP/1 qua BLE) > OpenStreetMap (app tra theo GPS) > muc co dinh
+// Gioi han theo duong: Waze HUD Link (HLP/1 qua BLE) > Waze Mod lien ket app (CFG LW) > muc co dinh
 bool limRoad = true, limCapMoto = false;     // CFG LR0/1 = dung gioi han theo duong; LM0/1 = xe may: khong vuot muc co dinh
-volatile int osmLim = 0;                     // CFG LO<km/h> (0 = chua biet)
 volatile int appWzLim = 0;                   // CFG LW<km/h>: app doc tu Waze Mod (lien ket app, AIDL); 0 = khong co
 volatile int wzLim = 0, wzSpd = -1; volatile uint32_t wzAt = 0;   // tu Waze (HLP "s")
 volatile uint16_t hlpConn = BLE_HS_CONN_HANDLE_NONE;   // ket noi dang bat notify HLP
-int effLimit = 0; char effSrc = 'F';         // gioi han dang dung + nguon: W Waze, O OSM, F co dinh
+int effLimit = 0; char effSrc = 'F';         // gioi han dang dung + nguon: W Waze, F co dinh
 uint16_t *iconPx = nullptr;                 // NICON_SLOTS * 1024 diem anh (PSRAM)
 IconSlot iconMeta[NICON_SLOTS];
 int iconRxSlot = -1;
@@ -426,7 +425,7 @@ class ServerCB : public NimBLEServerCallbacks {
     if (connCount > 0) connCount = connCount - 1;
     bleConnected = (connCount > 0);            // truoc day: dat false ngay ca khi ket noi moi van song => ESP32 ngung bao ACK/man hinh
     if (info.getConnHandle() == hlpConn) hlpConn = BLE_HS_CONN_HANDLE_NONE;
-    if (!bleConnected) { resetRxState(); lyrClear(0); osmLim = 0; appWzLim = 0; }
+    if (!bleConnected) { resetRxState(); lyrClear(0); appWzLim = 0; }
     dirty = true;
     NimBLEDevice::startAdvertising();
   }
@@ -805,7 +804,6 @@ class CfgCB : public NimBLECharacteristicCallbacks {
       if (v[1] == 'R') { limRoad = (v.size() > 2 && v[2] == '1'); dirty = true; return; }
       if (v[1] == 'M') { limCapMoto = (v.size() > 2 && v[2] == '1'); dirty = true; return; }
       if (v[1] == 'W') { int n = atoi(v.c_str() + 2); appWzLim = (n > 0 && n <= 150) ? n : 0; dirty = true; return; }
-      if (v[1] == 'O') { int n = atoi(v.c_str() + 2); osmLim = (n > 0 && n <= 150) ? n : 0; dirty = true; return; }
       int n = atoi(v.c_str() + 1); spdLimit = (n > 0 && n <= 250) ? n : 0; if (!spdLimit) spdOver = false; dirty = true;
       return;
     }
@@ -928,7 +926,7 @@ void hlpPoll() {
   if (hlpDevPending) {
     hlpDevPending = false;
     char d[300];
-    snprintf(d, sizeof(d), "{\"v\":1,\"t\":\"dev\",\"name\":\"ESP32-NaviMusic\",\"fw\":\"8.29\",\"proto\":[1],"
+    snprintf(d, sizeof(d), "{\"v\":1,\"t\":\"dev\",\"name\":\"ESP32-NaviMusic\",\"fw\":\"8.30\",\"proto\":[1],"
              "\"disp\":{\"w\":%d,\"h\":%d,\"color\":1},\"can\":[\"speed\",\"limit\"],"
              "\"want\":{\"rate\":4,\"fields\":[\"nav\",\"spd\",\"lim\",\"over\"]},\"transport\":\"ble\"}", NAT_W, NAT_H);
     hlpSend(d);
@@ -2460,7 +2458,7 @@ void drawTopBar(const Gps &g, const char *z) {
     char sp[16]; snprintf(sp, sizeof(sp), "%d km/h", (int)(g.speed + 0.5f));
     int sx = SW - 6 - (int)strlen(sp) * 12;
     txt(sp, sx, 6, 2, spdOver ? C_BAD : C_TXT, 12);
-    if (effLimit > 0 && effSrc != 'F') {                     // bien gioi han toc do cua duong dang di (Waze / OSM)
+    if (effLimit > 0 && effSrc != 'F') {                     // bien gioi han toc do cua duong dang di (Waze)
       int cx = sx - 18;
       gfx->fillCircle(cx, 14, 13, C_BAD);
       gfx->fillCircle(cx, 14, 10, 0xFFFF);
@@ -3655,7 +3653,6 @@ void loop() {
       if (spdLimit && limRoad) {
         if (wzOk && wzLim > 0) { src = wzLim; sc = 'W'; }
         else if (appWzLim > 0) { src = appWzLim; sc = 'W'; }
-        else if (osmLim > 0) { src = osmLim; sc = 'O'; }
       }
       int eff = !spdLimit ? 0 : (src ? ((limCapMoto && src > spdLimit) ? spdLimit : src) : spdLimit);
       if (eff != effLimit || sc != effSrc) { effLimit = eff; effSrc = sc; dirty = true; }
