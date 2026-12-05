@@ -43,6 +43,8 @@
     Chip "Lyrics" o goc tren phai anh bia (chi hien khi bai co loi co thoi gian); cham chip = bat/tat loi tren vung anh bia. Font co dau tieng Viet nhung trong ma nguon.
   POPUP/DO SANG: CFG QP1/QP0 = bat/tat popup thong bao ; QD<giay> ; QB<20..100> = do sang ; QT<mask> = 4 nut chinh cua bang (7 nut)
     CTRL them: POP:<popup 0|1>   (moi 10 giay hoac khi doi)
+  THONG BAO/CUOC GOI/TOC DO (v8.27): CFG L<km/h> gioi han toc do (0 tat); NOTIF S|id,id = dong bo, K|app|ten = cuoc goi, KX = het
+    CTRL them: NDEL:<id[,id]> / NCLR (xoa tren ESP32), CALLA / CALLD (nghe / tu choi)
   CHE DO BAN (v8.24): CFG K1/K0 bat/tat (AOD kieu 2), W<nhiet>|<ma WMO>|<AQI> = thoi tiet
   NGU NHE (v8.23): CFG ZE0/1 bat/tat tu ngu, ZD<phut> ngu sau khi mat ket noi, ZI<phut> ngu khi khong cham (0 = tat), ZS ngu ngay, ZW thuc
     CTRL them: SLP:<0|1> ; VOLS:<+n|-n> = vuot len/xuong tren anh bia ; CFG V<0..100> = am luong (app bao lai de ve thanh)
@@ -183,6 +185,7 @@ struct Notif {
   uint16_t id, key;
   uint32_t t;                     // gio dia phuong (giay) luc nhan, 0 = chua dong bo gio
   uint32_t reqAt;                 // lan cuoi xin icon
+  bool fresh;                     // chua doc (tinh vao so tren thanh tren cung)
   char app[14], title[44], text[132];
 };
 struct IconSlot { uint16_t key; bool valid; uint32_t use; };
@@ -279,7 +282,17 @@ volatile bool aodStateDirty = true;
 // ---- THONG BAO: danh sach + icon app ----
 Notif notifs[NOTIF_MAX];
 int notifN = 0;
-int notifUnread = 0;
+int notifUnread = 0;                         // = so thong bao fresh (tinh lai moi khi danh sach doi)
+// Vuot xoa muot: muc dang keo theo ngon tay + truot ra khi tha
+int shDragRow = -1, shDragX = 0, shAnimDir = 0, shAnimFrom = 0;
+uint32_t shAnimAt = 0; uint16_t shAnimId = 0, shAnimKey = 0; bool shAnimGroup = false;
+volatile bool shFrame = false;               // chi ve lai bang thong bao (nhanh, khong ve ca man hinh)
+int popDragX = 0, popAnimDir = 0, popAnimFrom = 0; uint32_t popAnimAt = 0;
+uint32_t fastUntil = 0;                      // tam thoi ve nhanh (30 ms) khi dang keo popup
+// Cuoc goi den (dien thoai / Zalo / Messenger...): the nho + 2 nut Nghe / Tu choi
+bool callOn = false; uint32_t callAt = 0; char callApp[16] = "", callName[44] = "";
+// Canh bao toc do: app gui gioi han (km/h) theo loai xe; 0 = tat
+int spdLimit = 0; bool spdOver = false;
 uint16_t *iconPx = nullptr;                 // NICON_SLOTS * 1024 diem anh (PSRAM)
 IconSlot iconMeta[NICON_SLOTS];
 int iconRxSlot = -1;
@@ -345,6 +358,9 @@ static const TrEntry TR_TAB[] = {
   {"Xem thu intro", "Intro preview"},
   {"Dang khoi dong lai...", "Restarting..."},
   {"Thu SD_MMC va SPI deu loi", "SD_MMC and SPI both failed"},
+  {"Cuoc goi den", "Incoming call"},
+  {"Nghe", "Answer"},
+  {"Tu choi", "Decline"},
   {"Troi quang", "Clear"},
   {"It may", "Partly cloudy"},
   {"Nhieu may", "Cloudy"},
@@ -775,6 +791,10 @@ class CfgCB : public NimBLECharacteristicCallbacks {
     if (v.size() >= 2 && v[0] == 'V' && v[1] >= '0' && v[1] <= '9') {   // V<0..100> = am luong hien tai (app bao sau khi vuot)
       volPct = atoi(v.c_str() + 1); if (volPct > 100) volPct = 100;
       volFlashUntil = millis() + 1200; dirty = true;
+      return;
+    }
+    if (v.size() >= 2 && v[0] == 'L') {                    // L<km/h> = gioi han toc do (0 = tat)
+      int n = atoi(v.c_str() + 1); spdLimit = (n > 0 && n <= 250) ? n : 0; if (!spdLimit) spdOver = false; dirty = true;
       return;
     }
     if (v.size() >= 2 && v[0] == 'G') { langEn = (v[1] == '1'); cfgSaveDirty = true; viewDirty = true; dirty = true; aodNeedDraw = true; return; }   // G0 = Viet, G1 = English
@@ -1226,6 +1246,7 @@ static void lyChipRect(int &x, int &y, int &w, int &h);
 void shadeTouch(bool t, int x, int y);
 bool swipeDownCheck(bool t, int x, int y);
 bool popTouch(bool t, int x, int y);
+void callTouch(bool t, int x, int y);
 Btn btns[] = {
   {0, 0, 0, 0, "V-", B_VOLD},
   {0, 0, 0, 0, "<<", B_PREV},
@@ -1297,6 +1318,7 @@ void handleTouch() {
   int x = 0, y = 0;
   bool t = readTouch(x, y);
   if (t) lastTouchMs = millis();
+  if (callOn) { callTouch(t, x, y); strokeCut = millis(); return; }   // the cuoc goi dang hien: chi nhan 2 nut
   if (millis() < aodTouchLock) { strokeCut = millis(); return; }   // vua thoat AOD: bo qua cham de khong bam nham nut
   if (!shadeOpen && popTouch(t, x, y)) { strokeCut = millis(); return; }      // cham vao popup thong bao
   if (shadeOpen) { shadeTouch(t, x, y); strokeCut = millis(); return; }      // bang thong bao dang mo
@@ -1893,13 +1915,30 @@ static void shadeBuild() {
   }
 }
 
+static void notifRecount() {
+  int c = 0; for (int i = 0; i < notifN; i++) if (notifs[i].fresh) c++;
+  if (c != notifUnread) { notifUnread = c; dirty = true; aodNeedDraw = true; }
+}
 static void shadeDelNotif(int i) {
   if (i < 0 || i >= notifN) return;
   for (int j = i; j < notifN - 1; j++) notifs[j] = notifs[j + 1];
   notifN--;
+  notifRecount();
 }
-static void shadeDelKey(uint16_t k) {
-  for (int i = notifN - 1; i >= 0; i--) if (notifs[i].key == k) shadeDelNotif(i);
+// Nguoi dung xoa tren ESP32: bao app (app xoa ca tren dien thoai neu bat tuy chon)
+static void userDelNotif(int i) {
+  if (i < 0 || i >= notifN) return;
+  char b[20]; snprintf(b, sizeof(b), "NDEL:%u", (unsigned)notifs[i].id);
+  sendCmd(b);
+  shadeDelNotif(i);
+}
+static void userDelKey(uint16_t k) {
+  char b[120] = "NDEL:"; int bl = 5;
+  for (int i = notifN - 1; i >= 0; i--) if (notifs[i].key == k) {
+    if (bl < 110) bl += snprintf(b + bl, sizeof(b) - bl, "%s%u", bl > 5 ? "," : "", (unsigned)notifs[i].id);
+    shadeDelNotif(i);
+  }
+  if (bl > 5) sendCmd(b);
 }
 
 void shadeGeom() {
@@ -1981,6 +2020,23 @@ void drawShade() {
     int ind = (kd == 3) ? 12 : 0;
     int y = sg.ly0 + vi * sg.itemH;
     int ix = sg.x + 46 + ind, iw = sg.w - 54 - ind;
+    int ox = (r == shDragRow) ? shDragX : 0;
+    if (ox) {                                          // dang keo / truot ra: nen do + thung rac, the di theo ngon tay
+      int L = sg.x + 4 + ind, W = sg.w - 8 - ind;
+      gfx->fillRoundRect(L, y, W, 42, 8, 0x4000);
+      nIcon(NI_CLEAR, ox > 0 ? L + 22 : L + W - 22, y + 21, C_TXT, 8);
+      int cl = L + ox, cr = L + W + ox;
+      if (cl < L) cl = L;
+      if (cr > L + W) cr = L + W;
+      if (cr - cl > 20) {
+        gfx->fillRoundRect(cl, y, cr - cl, 42, 8, NBG);
+        int tx0 = ix + ox, start = tx0, skip = 0;
+        if (start < cl + 6) { skip = (cl + 6 - start + 11) / 12; start = tx0 + skip * 12; }
+        int maxc = (cr - 6 - start) / 12;
+        if (maxc > 0 && skip < (int)strlen(nt.title)) txt(nt.title + skip, start, y + 13, 2, C_TXT, maxc);
+      }
+      continue;
+    }
     gfx->fillRoundRect(sg.x + 4 + ind, y, sg.w - 8 - ind, 42, 8, NBG);
     int sl = iconSlotOf(nt.key);
     if (sl >= 0) { iconMeta[sl].use = millis(); gfx->draw16bitRGBBitmap(sg.x + 8 + ind, y + 5, iconPx + sl * 1024, 32, 32); }
@@ -2016,7 +2072,7 @@ void openShade();
 struct PopG { int x, y, w, h; } pg;
 static void popGeom() { pg.h = 46; pg.y = 6; pg.w = land ? 360 : SW - 20; pg.x = (SW - pg.w) / 2; }   // ngang: vien thuoc o GIUA man hinh
 
-void popHide() { if (pop.on) { pop.on = false; dirty = true; aodNeedDraw = true; } }
+void popHide() { popDragX = 0; popAnimDir = 0; if (pop.on) { pop.on = false; dirty = true; aodNeedDraw = true; } }
 
 void popShow(uint8_t kind, uint16_t key, const char *title, const char *text) {
   if (shadeOpen) return;
@@ -2025,12 +2081,14 @@ void popShow(uint8_t kind, uint16_t key, const char *title, const char *text) {
   strncpy(pop.title, title, sizeof(pop.title) - 1);
   strncpy(pop.text, text, sizeof(pop.text) - 1);
   pop.until = millis() + (uint32_t)popSec * 1000UL;
+  popDragX = 0; popAnimDir = 0;
   mqs[14].h = 0; mqs[15].h = 0;
   dirty = true; aodNeedDraw = true;
 }
 
 void drawPopup() {
   popGeom();
+  pg.x += popDragX;                                // keo ngang: popup di theo ngon tay
   bool mqBefore = mqActive;
   mqActive = false;
   gfx->fillRoundRect(pg.x, pg.y, pg.w, pg.h, 23, NBG);
@@ -2062,16 +2120,19 @@ bool popTouch(bool t, int x, int y) {
       down = true; x0 = x; y0 = y;
     }
     lx = x; ly = y;
+    int ddx = x - x0, ddy = y - y0;
+    if (popAnimDir == 0 && (popDragX != 0 || (abs(ddx) > 10 && abs(ddx) > abs(ddy)))) {   // keo ngang: di theo ngon tay
+      popDragX = ddx; fastUntil = millis() + 300; dirty = true; aodNeedDraw = true;
+    }
     return true;
   }
   if (!down) return false;
   down = false;
   int dy = ly - y0, dx = lx - x0;
-  if (abs(dx) > 40 && abs(dx) > abs(dy)) {                          // vuot trai/phai = xoa popup VA thong bao do ngay
-    for (int i = 0; i < notifN; i++)
-      if (notifs[i].key == pop.key && !strcmp(notifs[i].title, pop.title) && !strcmp(notifs[i].text, pop.text)) { shadeDelNotif(i); break; }
-    popHide();
+  if (abs(dx) > 40 && abs(dx) > abs(dy)) {                          // vuot trai/phai = truot ra roi xoa popup VA thong bao do
+    popAnimDir = dx > 0 ? 1 : -1; popAnimFrom = dx; popAnimAt = millis();
   }
+  else if (popDragX != 0) { popDragX = 0; dirty = true; aodNeedDraw = true; }   // keo chua du xa: tro ve cho cu
   else if (dy < -12) popHide();
   else if (dy > 18 && dy > 2 * abs(dx)) { popHide(); openShade(); }
   else {
@@ -2080,19 +2141,51 @@ bool popTouch(bool t, int x, int y) {
   return true;
 }
 
+void callGeom(int &x, int &y, int &w, int &h) { w = land ? 360 : SW - 16; x = (SW - w) / 2; y = 34; h = 112; }
+void drawCall() {
+  int x, y, w, h; callGeom(x, y, w, h);
+  gfx->fillRoundRect(x, y, w, h, 18, NBG);
+  gfx->drawRoundRect(x, y, w, h, 18, C_OK);
+  char hd[48]; snprintf(hd, sizeof(hd), "%s - %s", T("Cuoc goi den"), callApp);
+  txt(hd, x + 14, y + 10, 1, C_DIM, (w - 28) / 6);
+  txt(callName[0] ? callName : "?", x + 14, y + 26, 2, C_TXT, (w - 28) / 12);
+  int bw = (w - 28 - 12) / 2, by = y + h - 52;
+  gfx->fillRoundRect(x + 14, by, bw, 42, 21, C_BAD);
+  txtCenter(T("Tu choi"), x + 14 + bw / 2, by + 13, 2, C_TXT);
+  gfx->fillRoundRect(x + 14 + bw + 12, by, bw, 42, 21, C_OK);
+  txtCenter(T("Nghe"), x + 14 + bw + 12 + bw / 2, by + 13, 2, C_TXT);
+}
+// Cham the cuoc goi: nha tay trong nut = Nghe / Tu choi (an the ngay; app bao KX khi cuoc goi het do)
+void callTouch(bool t, int x, int y) {
+  static bool down = false; static int x0 = 0, y0 = 0;
+  if (t) { if (!down) { down = true; x0 = x; y0 = y; } return; }
+  if (!down) return;
+  down = false;
+  int cx, cy, w, h; callGeom(cx, cy, w, h);
+  int bw = (w - 28 - 12) / 2, by = cy + h - 52;
+  if (y0 < by - 6 || y0 > by + 48) return;
+  if (x0 >= cx + 8 && x0 < cx + 14 + bw + 6) { sendCmd("CALLD"); callOn = false; dirty = true; }
+  else if (x0 >= cx + 14 + bw + 6 && x0 < cx + w - 8) { sendCmd("CALLA"); callOn = false; dirty = true; }
+}
+
 void finishFrame() {
+  if (spdOver && !aodActive && ((millis() / 500) & 1) == 0)          // qua toc do: vien do nhap nhay
+    for (int k = 0; k < 6; k++) gfx->drawRect(k, k, SW - 2 * k, SH - 2 * k, C_BAD);
   if (shadeOpen) drawShade();
   else if (pop.on) drawPopup();
+  if (callOn) drawCall();
   gfx->flush();
 }
 
 void openShade() {
-  shadeOpen = true; shadeArm = false; shadeScroll = 0; notifUnread = 0; pop.on = false;
+  shadeOpen = true; shadeArm = false; shadeScroll = 0; pop.on = false;
+  for (int i = 0; i < notifN; i++) notifs[i].fresh = false;
+  notifRecount();
   dirty = true; aodNeedDraw = true;
 }
 
 void closeShade() {
-  shadeOpen = false; aodTouchLock = millis() + 300;
+  shadeOpen = false; aodTouchLock = millis() + 300; shDragRow = -1; shDragX = 0; shAnimDir = 0;
   dirty = true; aodNeedDraw = true;
 }
 
@@ -2122,9 +2215,13 @@ void shadeTouch(bool t, int x, int y) {
       bool still = !moved && abs(dx) < 14 && abs(dy) < 14;
       if ((region == 1 || region == 4) && y0 < sg.hy && abs(dx) > 40 && abs(dx) > 2 * abs(dy)) {   // vuot trai/phai o hang nut = doi trang nut
         shadePage = (dx < 0) ? 1 : 0;
-      } else if (region == 3 && !moved && hit >= 0 && hit < vrN && abs(dx) > 48 && abs(dx) > 2 * abs(dy)) {   // vuot trai/phai = xoa (nhom gon: xoa ca nhom)
-        if (vrKind[hit] == 1) shadeDelKey(notifs[vrIdx[hit]].key); else shadeDelNotif(vrIdx[hit]);
-        shadeClamp();
+      } else if (region == 3 && shDragRow >= 0) {               // tha tay sau khi keo ngang: du xa = truot ra roi xoa, chua du = tro ve
+        if (abs(dx) > 60 && shDragRow < vrN) {
+          int ni = vrIdx[shDragRow];
+          shAnimDir = dx > 0 ? 1 : -1; shAnimFrom = dx; shAnimAt = millis();
+          shAnimId = notifs[ni].id; shAnimKey = notifs[ni].key; shAnimGroup = (vrKind[shDragRow] == 1);
+        } else { shDragRow = -1; shDragX = 0; }
+        shFrame = true;
       } else if (region == 5) {                                  // keo len tu thanh duoi / nen bang
         if (dy < -30 || still) closeShade();
       } else if (still) {
@@ -2136,13 +2233,13 @@ void shadeTouch(bool t, int x, int y) {
             case 5: if (aodActive) { closeShade(); aodExit(); } else { closeShade(); aodEnter(); } break;
             case 6: popOn = !popOn; if (!popOn) pop.on = false; cfgSaveDirty = true; popDirty = true; break;
           }
-        } else if (region == 2) { notifN = 0; shadeScroll = 0; shadeExpKey = -1; }
+        } else if (region == 2) { if (notifN) sendCmd("NCLR"); notifN = 0; shadeScroll = 0; shadeExpKey = -1; notifRecount(); }
         else if (region == 3 && hit >= 0 && hit < vrN) {
           int ni = vrIdx[hit], kd = vrKind[hit];
           if (kd == 1) shadeExpKey = notifs[ni].key;                      // cham nhom gon: mo ra 3 tin moi nhat
           else if (kd == 2) shadeExpKey = -1;                              // cham tin dau cua nhom dang mo: thu gon
           else {
-            shadeDelNotif(ni);
+            userDelNotif(ni);
           }
           shadeClamp();
         }
@@ -2175,6 +2272,8 @@ void shadeTouch(bool t, int x, int y) {
     return;
   }
   lx = x; ly = y;
+  if (region == 3 && !moved && shDragRow < 0 && shAnimDir == 0 && abs(x - x0) > 12 && abs(x - x0) > 2 * abs(y - y0)) shDragRow = hit;
+  if (region == 3 && shDragRow >= 0) { shDragX = x - x0; shFrame = true; return; }   // muc di theo ngon tay
   if (region == 1 && hit == 4 && !rstFired && millis() - t0 > 1500) { rstFired = true; pendingReset = 2; }   // giu RST 1,5 s = khoi dong lai
   if (region == 3 || region == 6) {                       // keo doc trong danh sach = cuon tung muc
     while (y - anchorY >= 28) { shadeScroll--; anchorY += 28; moved = true; shadeClamp(); dirty = true; aodNeedDraw = true; }
@@ -2220,7 +2319,7 @@ void drawTopBar(const Gps &g, const char *z) {
     }
   } else if (mapEnabled) {
     char sp[16]; snprintf(sp, sizeof(sp), "%d km/h", (int)(g.speed + 0.5f));
-    txt(sp, SW - 6 - (int)strlen(sp) * 12, 6, 2, C_TXT, 12);
+    txt(sp, SW - 6 - (int)strlen(sp) * 12, 6, 2, spdOver ? C_BAD : C_TXT, 12);
   }
 }
 
@@ -2773,7 +2872,7 @@ static void deskOverlay() {
 }
 
 void aodEnter() {
-  if (aodActive) return;
+  if (aodActive || callOn) return;
   aodActive = true; strokeCut = millis();
   aodNeedDraw = true; aodItemDirty = true; aodItemAt = millis();
   aodTouchLock = millis() + 300;
@@ -2859,21 +2958,54 @@ void aodTick() {
 }
 
 // Xu ly 1 tin nhan thong bao: "A|id|key|app|tieu de|noi dung" | "R|id" | "C"
+void exitSleep();
 void notifProcess(char *m) {
   char *f[6]; int nf = 0;
   char *p = m;
   f[nf++] = p;
   while (*p && nf < 6) { if (*p == '|') { *p = 0; f[nf++] = p + 1; } p++; }
-  if (m[0] == 'C') { notifN = 0; shadeScroll = 0; dirty = true; aodNeedDraw = true; return; }
+  if (m[0] == 'C') { notifN = 0; shadeScroll = 0; notifRecount(); dirty = true; aodNeedDraw = true; return; }
+  if (m[0] == 'K') {                                   // cuoc goi den: K|app|ten ; KX = het do chuong
+    if (m[1] == 'X') { if (callOn) { callOn = false; dirty = true; } return; }
+    if (nf < 3) return;
+    strncpy(callApp, f[1], sizeof(callApp) - 1); callApp[sizeof(callApp) - 1] = 0;
+    strncpy(callName, f[2], sizeof(callName) - 1); callName[sizeof(callName) - 1] = 0;
+    callOn = true; callAt = millis();
+    if (sleepOn) exitSleep();
+    if (aodActive) aodExit();
+    if (shadeOpen) closeShade();
+    pop.on = false; dirty = true;
+    return;
+  }
+  if (m[0] == 'S') {                                   // dong bo: S|id,id,... = cac thong bao con tren dien thoai
+    const char *lst = (nf >= 2) ? f[1] : "";
+    for (int i = notifN - 1; i >= 0; i--) {
+      if (notifs[i].id >= 65000 || notifs[i].key == 0xFFFF) continue;     // thong bao rieng cua app (vd sac pin)
+      char b[8]; snprintf(b, sizeof(b), "%u", (unsigned)notifs[i].id);
+      int bl = (int)strlen(b); bool found = false;
+      for (const char *p = lst; *p; ) {
+        const char *e = strchr(p, ',');
+        int L = e ? (int)(e - p) : (int)strlen(p);
+        if (L == bl && !strncmp(p, b, L)) { found = true; break; }
+        if (!e) break;
+        p = e + 1;
+      }
+      if (!found) shadeDelNotif(i);
+    }
+    dirty = true; aodNeedDraw = true;
+    return;
+  }
   if (nf < 2) return;
   uint16_t id = (uint16_t)atoi(f[1]);
   int pos = -1;
   for (int i = 0; i < notifN; i++) if (notifs[i].id == id) { pos = i; break; }
   if (m[0] == 'R') {
-    if (pos >= 0) { for (int i = pos; i < notifN - 1; i++) notifs[i] = notifs[i + 1]; notifN--; dirty = true; aodNeedDraw = true; }
+    if (pos >= 0) { shadeDelNotif(pos); dirty = true; aodNeedDraw = true; }
     return;
   }
   if (m[0] != 'A' || nf < 6) return;
+  bool existed = pos >= 0, same = false, wasFresh = true;      // gui lai y het (vd sau khi noi lai): khong popup, giu trang thai da doc
+  if (existed) { same = !strcmp(notifs[pos].title, f[4]) && !strcmp(notifs[pos].text, f[5]); wasFresh = notifs[pos].fresh; }
   if (pos < 0) { if (notifN < NOTIF_MAX) notifN++; pos = notifN - 1; }
   for (int i = pos; i > 0; i--) notifs[i] = notifs[i - 1];      // moi nhat len dau
   Notif &n = notifs[0];
@@ -2883,8 +3015,9 @@ void notifProcess(char *m) {
   strncpy(n.title, f[4], sizeof(n.title) - 1);
   strncpy(n.text, f[5], sizeof(n.text) - 1);
   n.t = aodTimeOk ? (uint32_t)(aodBase + (int64_t)((uint32_t)(millis() - aodBaseMs) / 1000)) : 0;
-  if (!shadeOpen) notifUnread++;
-  if (popOn && !shadeOpen) popShow(0, n.key, n.title, n.text);       // vien thuoc thong bao
+  n.fresh = same ? wasFresh : !shadeOpen;
+  notifRecount();
+  if (popOn && !shadeOpen && !same && !callOn) popShow(0, n.key, n.title, n.text);       // vien thuoc thong bao
   dirty = true; aodNeedDraw = true;
 }
 
@@ -2968,7 +3101,7 @@ void updateBacklight() {
 
 // ---- NGU NHE ----
 void enterSleep(bool autoSleep) {
-  if (sleepOn) return;
+  if (sleepOn || callOn) return;
   sleepOn = true; sleepAuto = autoSleep; sleepDirty = true;
   updateBacklight();
   setCpuFrequencyMhz(80);                           // thap nhat van giu duoc BLE
@@ -3341,12 +3474,47 @@ void loop() {
   if (lyrOn && lyrAvail && !viewMap && !aodActive) { static int lastCi = -2; int ci = lyCurIdx(); if (ci != lastCi) { lastCi = ci; dirty = true; } }   // doi dong loi => ve lai
   if (millis() < flashUntil || flashUntil) { if (millis() >= flashUntil && flashUntil) { flashUntil = 0; dirty = true; } }
   if (volFlashUntil && millis() >= volFlashUntil) { volFlashUntil = 0; dirty = true; }
+  if (shAnimDir) {                                   // muc thong bao truot ra (3 px/ms) roi xoa
+    int off = shAnimFrom + shAnimDir * (int)(millis() - shAnimAt) * 3;
+    if (!shadeOpen || abs(off) >= sg.w) {
+      if (shadeOpen) {
+        if (shAnimGroup) userDelKey(shAnimKey);
+        else for (int i = 0; i < notifN; i++) if (notifs[i].id == shAnimId) { userDelNotif(i); break; }
+        shadeClamp();
+      }
+      shAnimDir = 0; shDragRow = -1; shDragX = 0; dirty = true; aodNeedDraw = true;
+    } else { shDragX = off; shFrame = true; }
+  }
+  if (shFrame) { shFrame = false; if (shadeOpen && !sleepOn) { drawShade(); gfx->flush(); } }   // chi ve lai bang (muot)
+  if (popAnimDir) {                                  // popup truot ra roi xoa
+    int off = popAnimFrom + popAnimDir * (int)(millis() - popAnimAt) * 3;
+    if (!pop.on || abs(off) > SW) {
+      if (pop.on) for (int i = 0; i < notifN; i++)
+        if (notifs[i].key == pop.key && !strcmp(notifs[i].title, pop.title) && !strcmp(notifs[i].text, pop.text)) { userDelNotif(i); break; }
+      popHide();
+    } else { popDragX = off; fastUntil = millis() + 100; dirty = true; aodNeedDraw = true; }
+  }
+  { static uint32_t lastSp = 0, overSince = 0;      // canh bao toc do (qua gioi han >= 2 s; het khi <= gioi han - 3)
+    if (millis() - lastSp >= 250) {
+      lastSp = millis();
+      float sp; bool ok;
+      portENTER_CRITICAL(&mux); sp = gps.speed; ok = gps.valid && (millis() - gps.lastMs < 5000); portEXIT_CRITICAL(&mux);
+      bool was = spdOver;
+      if (!spdLimit || !ok) { spdOver = false; overSince = 0; }
+      else if (sp > spdLimit) { if (!overSince) overSince = millis(); if (millis() - overSince >= 2000) spdOver = true; }
+      else { overSince = 0; if (sp <= spdLimit - 3) spdOver = false; }
+      if (spdOver != was) dirty = true;
+    }
+    static bool ph = false;
+    if (spdOver && !aodActive) { bool p = ((millis() / 500) & 1) != 0; if (p != ph) { ph = p; dirty = true; fastUntil = millis() + 100; } }
+  }
+  if (callOn && millis() - callAt > 90000) { callOn = false; dirty = true; }   // an toan: tu an sau 90 s
   if (sleepOn) {
     dirty = false;                                   // dang ngu: khong ve
   } else if (aodActive) {
     aodTick();
     dirty = false;
-  } else if (dirty && millis() - lastRender > 150UL) {
+  } else if (dirty && millis() - lastRender > (millis() < fastUntil ? 30UL : 150UL)) {
     dirty = false;
     lastRender = millis();
     render();
