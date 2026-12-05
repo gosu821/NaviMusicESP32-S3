@@ -302,11 +302,12 @@ uint8_t hudMask = 63;
 struct RecSong { char t[40]; char a[32]; char app[16]; };
 RecSong rec[4]; volatile int recN = -1;      // -1 = chua tai / dang tai
 bool recOpen = false; uint32_t recAskAt = 0;
-#define REC_PX 8
-#define REC_PY 62
-#define REC_PW 304
-#define REC_PH 280
-#define REC_ROW_Y(i) (REC_PY + 34 + (i) * 58)
+#define REC_PX 40                            // bang "Gan day" (doc): ~1/2 ban cu, giua anh bia, chua cho cham ra ngoai de dong
+#define REC_PY 116
+#define REC_PW 240
+#define REC_PH 144
+#define REC_RH 28                            // chieu cao 1 hang
+#define REC_ROW_Y(i) (REC_PY + 22 + (i) * (REC_RH + 2))
 #define REC_LX 296
 #define REC_LW 136
 #define REC_LROW_Y(i) (130 + (i) * 29)
@@ -985,7 +986,7 @@ void hlpPoll() {
   if (hlpDevPending) {
     hlpDevPending = false;
     char d[360];
-    snprintf(d, sizeof(d), "{\"v\":1,\"t\":\"dev\",\"name\":\"ESP32-NaviMusic\",\"fw\":\"8.34\",\"proto\":[1],"
+    snprintf(d, sizeof(d), "{\"v\":1,\"t\":\"dev\",\"name\":\"ESP32-NaviMusic\",\"fw\":\"8.35\",\"proto\":[1],"
              "\"disp\":{\"w\":%d,\"h\":%d,\"color\":1},\"can\":[\"speed\",\"limit\",\"alerts\",\"avgzone\"],"
              "\"want\":{\"rate\":4,\"fields\":[\"nav\",\"spd\",\"lim\",\"over\",\"alr\",\"alrD\",\"alrV\",\"avg\",\"avgL\"]},\"transport\":\"ble\"}", NAT_W, NAT_H);
     hlpSend(d);
@@ -1561,7 +1562,7 @@ void handleTouch() {
             bool inPanel = st.x0 >= REC_PX && st.x0 < REC_PX + REC_PW && st.y0 >= REC_PY && st.y0 < REC_PY + REC_PH;
             if (!inPanel) recOpen = false;
             else for (int i = 0; i < recN && i < 4; i++)
-              if (st.y0 >= REC_ROW_Y(i) && st.y0 < REC_ROW_Y(i) + 52) { char b[16]; snprintf(b, sizeof(b), "RPLAY:%d", i); sendCmd(b); recOpen = false; break; }
+              if (st.y0 >= REC_ROW_Y(i) && st.y0 < REC_ROW_Y(i) + REC_RH) { char b[16]; snprintf(b, sizeof(b), "RPLAY:%d", i); sendCmd(b); recOpen = false; break; }
           }
           dirty = true;
           continue;
@@ -2790,20 +2791,17 @@ static void recRowText(const RecSong &r, char *line2, size_t n) {
 static void recDrawPanel() {
   gfx->fillRoundRect(REC_PX, REC_PY, REC_PW, REC_PH, 10, 0x10A2);
   gfx->drawRoundRect(REC_PX, REC_PY, REC_PW, REC_PH, 10, C_DIM);
-  txt(langEn ? "Recently played" : "Nghe gan day", REC_PX + 10, REC_PY + 8, 2, C_TXT, 20);
-  if (recN < 0) { txtCenter(langEn ? "Loading..." : "Dang tai...", 160, REC_PY + 120, 2, C_DIM); return; }
-  if (recN == 0) { txtCenter(langEn ? "No songs yet" : "Chua co bai nao", 160, REC_PY + 120, 2, C_DIM); return; }
+  txt(langEn ? "Recently played" : "Nghe gan day", REC_PX + 8, REC_PY + 7, 1, C_TXT, 20);
+  int cx = REC_PX + REC_PW / 2;
+  if (recN < 0) { txtCenter(langEn ? "Loading..." : "Dang tai...", cx, REC_PY + 68, 1, C_DIM); return; }
+  if (recN == 0) { txtCenter(langEn ? "No songs yet" : "Chua co bai nao", cx, REC_PY + 68, 1, C_DIM); return; }
   for (int i = 0; i < recN && i < 4; i++) {
     int ry = REC_ROW_Y(i), x = REC_PX;
-    gfx->fillRoundRect(x + 6, ry, REC_PW - 12, 52, 8, C_BTN);
-    gfx->fillRoundRect(x + 12, ry + 6, 40, 40, 6, 0x4A69);
-    char nb[4]; snprintf(nb, sizeof(nb), "%d", i + 1); txtCenter(nb, x + 32, ry + 18, 2, C_TXT);
-    txt(rec[i].t, x + 60, ry + 10, 2, C_TXT, 16);
-    char l2[64]; recRowText(rec[i], l2, sizeof(l2)); txt(l2, x + 60, ry + 32, 1, C_DIM, 34);
-    gfx->fillCircle(x + REC_PW - 26, ry + 26, 14, C_ACC);
-    gfx->fillTriangle(x + REC_PW - 31, ry + 18, x + REC_PW - 31, ry + 34, x + REC_PW - 18, ry + 26, C_TXT);
+    gfx->fillRoundRect(x + 4, ry, REC_PW - 8, REC_RH, 6, C_BTN);
+    txt(rec[i].t, x + 10, ry + 5, 1, C_TXT, 33);
+    char l2[64]; recRowText(rec[i], l2, sizeof(l2)); txt(l2, x + 10, ry + 16, 1, C_DIM, 33);
+    gfx->fillTriangle(x + REC_PW - 18, ry + 8, x + REC_PW - 18, ry + 20, x + REC_PW - 10, ry + 14, C_ACC);
   }
-  txtCenter(langEn ? "Swipe: more songs  -  Tap outside: close" : "Vuot ngang: doi bai  -  Cham ngoai: dong", 160, REC_PY + REC_PH - 12, 1, C_DIM);
 }
 static void recDrawLand() {
   txt(langEn ? "RECENTLY PLAYED" : "NGHE GAN DAY", REC_LX + 2, 118, 1, C_DIM, 22);
