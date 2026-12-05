@@ -1712,7 +1712,7 @@ static const uint16_t ICON_RST[484] = {
 
 bool mqActive = false;                   // co dong chu dai dang chay (can ve lai lien tuc)
 struct Mq { uint32_t h; uint32_t t0; };
-Mq mqs[18];                              // 0..2 = man hinh nhac, 4..13 = bang thong bao, 14..15 = popup, 16..17 = bang chi duong
+Mq mqs[19];                              // 0..2 = man hinh nhac, 4..13 = bang thong bao, 14..15 = popup, 16..18 = bang chi duong
 bool navMq = false;                      // bang chi duong co dong chu dang chay (ve lai lien tuc ca o man hinh ban do)
 
 static uint32_t strHash(const char *s) { uint32_t h = 5381; while (*s) h = h * 33 + (uint8_t)*s++; return h; }
@@ -1927,10 +1927,17 @@ void drawNavBanner(const Nav &n, bool iconOk) {
     drawManeuver(n.code, 34, 63);
   }
   int maxc = (SW - 76) / 6;
-  txt(n.dist[0] ? n.dist : "--", 70, 33, 3, C_TXT, 11);
-  // Huong dan / ten duong: vua 1 dong thi in thang, dai hon thi CHAY NGANG (truoc day bi cat ngang o dong 2)
+  // Dong chu to: khoang cach ("350 m"). Khi chua co khoang cach, app gui ca cau huong dan (vd "Head southeast")
+  // => vua co 3 thi giu co 3, khong vua thi co 2, van dai thi chay ngang (truoc day bi cat o 11 ky tu).
   bool mqB = mqActive;
   navMq = false;
+  {
+    const char *d = n.dist[0] ? n.dist : "--";
+    int dl = (int)strlen(d), aw = SW - 76;
+    if (dl * 18 <= aw) txt(d, 70, 33, 3, C_TXT, dl);
+    else if (dl * 12 <= aw) txt(d, 70, 37, 2, C_TXT, dl);
+    else { drawMarquee(18, d, 70, 37, aw, 2, C_TXT, C_NAV, 70); navMq = true; }
+  }
   if ((int)strlen(n.text) <= maxc) txt(n.text, 70, 64, 1, C_TXT, maxc);
   else { drawMarquee(16, n.text, 70, 64, SW - 76, 1, C_TXT, C_NAV, 70); navMq = true; }
   if ((int)strlen(n.extra) <= maxc) txt(n.extra, 70, 85, 1, C_DIM, maxc);
