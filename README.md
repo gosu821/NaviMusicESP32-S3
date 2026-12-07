@@ -45,20 +45,26 @@ App Android đi kèm: [gosu821/NaviMusic-APK](https://github.com/gosu821/NaviMus
 - Đọc pin LiPo (chân ADC GPIO5), phân biệt: chỉ pin, chỉ USB-C, đang sạc, đầy.
 - Ngủ nhẹ: tắt màn, giảm xung CPU, quảng bá BLE chậm; thức khi chạm, khi điện thoại nối lại hoặc khi app gửi lệnh đánh thức.
 
+### Cập nhật từ xa (qua app, bằng Bluetooth)
+- App tải `firmware_ota.bin` của bản mới nhất rồi gửi qua Bluetooth; ESP32 hiện thanh tiến trình, kiểm tra MD5, ghi vào vùng OTA còn trống rồi tự khởi động lại.
+- Mất điện hoặc rớt kết nối giữa chừng: ESP32 vẫn chạy bản cũ.
+- ESP32 báo phiên bản đang chạy cho app (`FW_VERSION`) để app biết có bản mới.
+- Lần đầu phải nạp bằng dây bản có hỗ trợ cập nhật qua Bluetooth (từ v8.36).
+
 ### Màn hình chờ và Chế độ Bàn
 - AOD: đồng hồ, ảnh, chạm 2 lần để vào màn chính.
 - Chế độ Bàn: ảnh nền Bing mỗi ngày, nhiệt độ và AQI trên thanh trên, màn nhạc đầy đủ.
 
 ## Giao tiếp với app (BLE)
 
-- Dịch vụ NaviMusic: ảnh bản đồ / ảnh bìa, chỉ đường, nhạc, thông báo, lời bài hát, cấu hình (CFG) và lệnh điều khiển (CTRL).
+- Dịch vụ NaviMusic: ảnh bản đồ / ảnh bìa, chỉ đường, nhạc, thông báo, lời bài hát, cấu hình (CFG), lệnh điều khiển (CTRL) và cập nhật firmware (OTA).
 - Dịch vụ Waze HUD Link (HLP/1): UUID dịch vụ `8a7e0001-4d6e-4c48-9a9d-484c504c0001`.
 - Quảng bá: gói chính chứa UUID Waze HUD Link, gói phụ chứa UUID NaviMusic và tên `NaviMusic`.
 
 ## Build
 
 - `pio run` với `platformio.ini` trong repo (thư mục mã: `JC3248_NaviMusic`).
-- Workflow `.github/workflows/build.yml` build và ghép `firmware_full.bin` (bootloader, partitions, boot_app0, firmware) mỗi lần đẩy lên.
+- Workflow `.github/workflows/build.yml` build và ghép `firmware_full.bin` (bootloader, partitions, boot_app0, firmware) mỗi lần đẩy lên; trên `main` còn tạo GitHub Release `v<FW_VERSION>` kèm `firmware_ota.bin` (cập nhật từ xa) và `firmware_full.bin` (nạp bằng dây).
 
 ## Bản mới nhất
 

@@ -86,6 +86,8 @@
 #define AOD_UUID      "7a5c000a-6d1e-4f3a-9b52-0c3d8e1f2a10"
 #define NOTIF_UUID    "7a5c000b-6d1e-4f3a-9b52-0c3d8e1f2a10"
 #define LYR_UUID      "7a5c000c-6d1e-4f3a-9b52-0c3d8e1f2a10"
+#define OTA_UUID      "7a5c000d-6d1e-4f3a-9b52-0c3d8e1f2a10"
+#define FW_VERSION    "8.36"                 // GitHub Release + app doc so nay (CTRL FWV:<so>) de biet co ban moi
 // ===============================================================
 
 #include <Arduino.h>
@@ -94,6 +96,7 @@
 #include <Preferences.h>
 #include <JPEGDEC.h>
 #include <NimBLEDevice.h>
+#include <Update.h>                             // cap nhat firmware tu xa (OTA qua BLE)
 #if __has_include("soc/usb_serial_jtag_reg.h")
 #include "soc/usb_serial_jtag_reg.h"          // doc so khung SOF: biet cong USB-C dang noi MAY TINH (nap firmware)
 #define HAVE_USJ_SOF 1
@@ -429,6 +432,115 @@ void resetRxState() {
 }
 
 static void lyrClear(uint8_t song);
+
+// =====================================================================
+//   CAP NHAT FIRMWARE QUA BLE (OTA): app gui file firmware.bin tu GitHub Release
+// =====================================================================
+// Goi tren OTA_UUID:
+//   0x01 | size u32 LE | md5 (32 ky tu hex)  => bat dau (ghi vao vung OTA con trong, mat dien giua chung van chay ban cu)
+//   0x02 | offset u32 LE | du lieu           => chi nhan dung offset dang cho (app gui lai tu offset da xac nhan)
+//   0x04                                      => huy
+// ESP32 bao qua CTRL: OTA:R (san sang), OTA:A:<da ghi> (moi ~8 KB), OTA:OK (ghi xong, khoi dong lai), OTA:E:<loi>
+#define OTA_RING (64 * 1024)
+static uint8_t *otaRing = nullptr;
+static volatile uint32_t otaHead = 0, otaTail = 0;     // vong dem PSRAM: callback BLE ghi vao, loop ghi xuong flash
+static volatile uint32_t otaRxOff = 0;                  // offset ke tiep app phai gui
+static volatile bool otaBeginReq = false, otaAbortReq = false;
+static volatile uint32_t otaSize = 0;
+static char otaMd5[33];
+bool otaOn = false;
+static uint32_t otaWritten = 0, otaAckAt = 0, otaLastMs = 0, otaDrawAt = 0;
+
+class OtaCB : public NimBLECharacteristicCallbacks {
+  void onWrite(NimBLECharacteristic *c, NimBLEConnInfo &info) override {
+    std::string v = c->getValue();
+    const uint8_t *d = (const uint8_t *)v.data();
+    size_t n = v.size();
+    if (n < 1) return;
+    if (d[0] == 0x01 && n >= 5) {
+      if (otaBeginReq || otaOn) return;
+      otaSize = le32(d + 1);
+      memset(otaMd5, 0, sizeof(otaMd5));
+      if (n >= 37) memcpy(otaMd5, d + 5, 32);
+      otaHead = otaTail = 0; otaRxOff = 0;
+      otaBeginReq = true;
+    } else if (d[0] == 0x02 && n > 5 && otaOn && otaRing) {
+      uint32_t off = le32(d + 1);
+      if (off != otaRxOff) return;                       // trung lap / sai thu tu: bo qua
+      size_t k = n - 5;
+      uint32_t used = otaHead - otaTail;
+      if (used + k > OTA_RING) return;                   // day: bo, app se gui lai tu offset da xac nhan
+      for (size_t i = 0; i < k; i++) otaRing[(otaHead + i) % OTA_RING] = d[5 + i];
+      otaHead += k; otaRxOff += k;
+    } else if (d[0] == 0x04) {
+      otaAbortReq = true;
+    }
+  }
+};
+
+static void otaDraw(const char *msg, uint16_t col) {
+  gfx->fillScreen(C_BG);
+  txtCenter(langEn ? "Updating firmware" : "Dang cap nhat firmware", SW / 2, SH / 2 - 60, 2, C_TXT);
+  int bw = SW - 60, bx = 30, by = SH / 2 - 12;
+  gfx->drawRoundRect(bx, by, bw, 24, 6, C_DIM);
+  int fw = otaSize ? (int)((uint64_t)(bw - 4) * otaWritten / otaSize) : 0;
+  if (fw > 0) gfx->fillRoundRect(bx + 2, by + 2, fw, 20, 4, C_ACC);
+  char b[48]; snprintf(b, sizeof(b), "%u%%  (%u / %u KB)", otaSize ? (unsigned)((uint64_t)100 * otaWritten / otaSize) : 0,
+                        (unsigned)(otaWritten / 1024), (unsigned)(otaSize / 1024));
+  txtCenter(b, SW / 2, by + 36, 1, C_TXT);
+  txtCenter(msg, SW / 2, by + 56, 1, col);
+  txtCenter(langEn ? "Keep the phone close. Do not unplug." : "Giu dien thoai gan, dung rut nguon.", SW / 2, SH - 40, 1, C_DIM);
+  gfx->flush();
+}
+
+static void otaFail(const char *why) {
+  char b[64]; snprintf(b, sizeof(b), "OTA:E:%s", why); sendCmd(b);
+  if (Update.isRunning()) Update.abort();
+  otaDraw(why, C_BAD); delay(1500);
+  otaOn = false; otaBeginReq = false; otaAbortReq = false;
+  viewDirty = true; rotDirty = true; dirty = true;
+}
+
+// Goi dau moi vong loop. Tra true khi dang cap nhat (loop bo qua phan con lai).
+bool otaPoll() {
+  if (otaBeginReq && !otaOn) {
+    otaBeginReq = false;
+    if (sleepOn) exitSleep();
+    if (!otaRing) otaRing = (uint8_t *)ps_malloc(OTA_RING);
+    if (!otaRing) { otaFail("no memory"); return false; }
+    if (otaSize == 0 || !Update.begin(otaSize, U_FLASH)) { otaFail(Update.errorString()); return false; }
+    if (otaMd5[0] && !Update.setMD5(otaMd5)) { otaFail("bad md5"); return false; }
+    otaOn = true; otaWritten = 0; otaAckAt = 0; otaLastMs = millis(); otaDrawAt = 0;
+    otaDraw(langEn ? "Receiving..." : "Dang nhan...", C_DIM);
+    sendCmd("OTA:R");
+  }
+  if (!otaOn) return false;
+  if (otaAbortReq) { otaFail("cancelled"); return false; }
+  if (!bleConnected) { otaFail("disconnected"); return false; }
+  static uint8_t chunk[4096];
+  uint32_t avail = otaHead - otaTail;
+  if (avail) {
+    uint32_t k = avail > sizeof(chunk) ? sizeof(chunk) : avail;
+    for (uint32_t i = 0; i < k; i++) chunk[i] = otaRing[(otaTail + i) % OTA_RING];
+    if (Update.write(chunk, k) != k) { otaFail(Update.errorString()); return false; }
+    otaTail += k; otaWritten += k; otaLastMs = millis();
+  }
+  if (otaWritten - otaAckAt >= 8192 || (otaWritten != otaAckAt && otaHead == otaTail)) {
+    otaAckAt = otaWritten;
+    char b[24]; snprintf(b, sizeof(b), "OTA:A:%u", (unsigned)otaWritten); sendCmd(b);
+  }
+  if (millis() - otaDrawAt > 400) { otaDrawAt = millis(); otaDraw(langEn ? "Receiving..." : "Dang nhan...", C_DIM); }
+  if (otaWritten >= otaSize) {
+    if (!Update.end(true)) { otaFail(Update.errorString()); return false; }
+    sendCmd("OTA:OK");
+    otaDraw(langEn ? "Done, restarting..." : "Xong, dang khoi dong lai...", 0x07E0);
+    delay(1200);
+    ESP.restart();
+  }
+  if (millis() - otaLastMs > 30000) { otaFail("timeout"); return false; }
+  return true;
+}
+
 class ServerCB : public NimBLEServerCallbacks {
   void onConnect(NimBLEServer *s, NimBLEConnInfo &info) override {
     connCount = connCount + 1;
@@ -986,7 +1098,7 @@ void hlpPoll() {
   if (hlpDevPending) {
     hlpDevPending = false;
     char d[360];
-    snprintf(d, sizeof(d), "{\"v\":1,\"t\":\"dev\",\"name\":\"ESP32-NaviMusic\",\"fw\":\"8.35\",\"proto\":[1],"
+    snprintf(d, sizeof(d), "{\"v\":1,\"t\":\"dev\",\"name\":\"ESP32-NaviMusic\",\"fw\":\"" FW_VERSION "\",\"proto\":[1],"
              "\"disp\":{\"w\":%d,\"h\":%d,\"color\":1},\"can\":[\"speed\",\"limit\",\"alerts\",\"avgzone\"],"
              "\"want\":{\"rate\":4,\"fields\":[\"nav\",\"spd\",\"lim\",\"over\",\"alr\",\"alrD\",\"alrV\",\"avg\",\"avgL\"]},\"transport\":\"ble\"}", NAT_W, NAT_H);
     hlpSend(d);
@@ -1033,6 +1145,8 @@ void bleInit() {
   NimBLECharacteristic *nt = svc->createCharacteristic(NOTIF_UUID, NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
   nt->setCallbacks(new NotifCB());
   NimBLECharacteristic *ly = svc->createCharacteristic(LYR_UUID, NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
+  NimBLECharacteristic *ot = svc->createCharacteristic(OTA_UUID, NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
+  ot->setCallbacks(new OtaCB());
   ly->setCallbacks(new LyrCB());
 
   svc->start();
@@ -3728,6 +3842,12 @@ void loop() {
     prefs.putString("uname", uName); prefs.putString("uf1", uF1); prefs.putString("uf2", uF2);
   }
   hlpPoll();
+  if (otaPoll()) return;                           // dang cap nhat firmware: chi nhan + ghi flash
+  {                                                // bao so phien ban firmware cho app (1 lan moi ket noi)
+    static bool fwvSent = false;
+    if (!bleConnected) fwvSent = false;
+    else if (!fwvSent && millis() - lastConnMs < 600000) { fwvSent = true; sendCmd("FWV:" FW_VERSION); }
+  }
   if (pendingIntro > 0) { int ms = pendingIntro; pendingIntro = 0; placeButtons(); drawIntro(ms, T("Xem thu intro")); }
 
   static uint32_t lastSync = 0;
