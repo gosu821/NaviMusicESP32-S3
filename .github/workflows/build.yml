@@ -2,6 +2,7 @@ name: Build firmware.bin
 on:
   workflow_dispatch:
   push:
+    paths-ignore: ['README.md', 'CLAUDE.md', 'docs/**']   # chỉ sửa tài liệu => không build
 jobs:
   build:
     runs-on: ubuntu-latest
