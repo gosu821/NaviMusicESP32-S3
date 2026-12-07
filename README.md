@@ -60,18 +60,10 @@ App Android đi kèm: [gosu821/NaviMusic-APK](https://github.com/gosu821/NaviMus
 - `pio run` với `platformio.ini` trong repo (thư mục mã: `JC3248_NaviMusic`).
 - Workflow `.github/workflows/build.yml` build và ghép `firmware_full.bin` (bootloader, partitions, boot_app0, firmware) mỗi lần đẩy lên.
 
-## Lịch sử phiên bản
+## Bản mới nhất
 
-Mục này tự cập nhật từ các commit có dạng `vX.Y: mô tả` (workflow `.github/workflows/readme.yml`).
+Mục này tự cập nhật theo commit phát hành mới nhất (dạng `vX.Y: mô tả`, workflow `.github/workflows/readme.yml`).
 
 <!-- CHANGELOG:START -->
 - **v8.35** (2026-12-06): recent panel ~half size centered on cover (tap outside to close)
-- **v8.34** (2026-12-06): recently played panel on music screen (chip + 4 rows portrait, 3 rows landscape), RECENT/RPLAY
-- **v8.33** (2026-12-06): Waze HUD column (limit, cameras, police, hazards, signs, no-passing) right of map with toggles (CFG LH, WA); nav banner long text 63 chars + marquee
-- **v8.31** (2026-12-06): hide zoom label in top bar (overlapped speed sign)
-- **v8.30** (2026-12-05): remove OSM speed limit; Waze sources only
-- **v8.29.1** (2026-12-05): nav banner big line no longer cut at 11 chars (shrink / marquee)
-- **v8.29** (2026-12-05): CFG LW = speed limit from Waze Mod app link
-- **v8.28** (2026-12-05): Waze HUD Link (HLP/1 BLE) speed limit, OSM limit from app, road speed sign
-- **v8.27** (2026-12-05): thông báo đồng bộ + vuốt xóa mượt, cuộc gọi đến, cảnh báo tốc độ
 <!-- CHANGELOG:END -->

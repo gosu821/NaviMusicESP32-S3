@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rewrite the version history block in README.md from git commits whose subject starts with vX.Y.
+"""Rewrite the "latest version" block in README.md from the newest git commit whose subject starts with vX.Y.
 
 Only the text between <!-- CHANGELOG:START --> and <!-- CHANGELOG:END --> is replaced.
 Exit code 0 always; prints "changed" when README.md was modified.
@@ -12,7 +12,7 @@ START, END = "<!-- CHANGELOG:START -->", "<!-- CHANGELOG:END -->"
 VER = re.compile(r"^(v\d+(?:\.\d+){1,3}):?\s*(.*)$")
 
 
-def main(path="README.md", limit=40):
+def main(path="README.md", limit=1):   # chi ghi ban moi nhat
     log = subprocess.run(["git", "log", "--format=%ad\t%s", "--date=short"],
                          capture_output=True, text=True, check=True).stdout.splitlines()
     seen, rows = set(), []

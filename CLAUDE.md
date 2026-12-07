@@ -8,4 +8,4 @@
 
 ## README
 - Khi thêm hoặc đổi tính năng: cập nhật mục "Tính năng" trong README.md cùng commit đó (đúng repo: app hay firmware).
-- Commit phát hành ghi dạng `vX.Y: mô tả ngắn` để workflow `readme.yml` tự thêm vào mục "Lịch sử phiên bản". Không sửa tay khối giữa `<!-- CHANGELOG:START -->` và `<!-- CHANGELOG:END -->`.
+- Commit phát hành ghi dạng `vX.Y: mô tả ngắn` để workflow `readme.yml` tự ghi vào mục "Bản mới nhất". Không sửa tay khối giữa `<!-- CHANGELOG:START -->` và `<!-- CHANGELOG:END -->`.
