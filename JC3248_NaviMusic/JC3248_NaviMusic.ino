@@ -441,6 +441,7 @@ static void lyrClear(uint8_t song);
 //   0x02 | offset u32 LE | du lieu           => chi nhan dung offset dang cho (app gui lai tu offset da xac nhan)
 //   0x04                                      => huy
 // ESP32 bao qua CTRL: OTA:R (san sang), OTA:A:<da ghi> (moi ~8 KB), OTA:OK (ghi xong, khoi dong lai), OTA:E:<loi>
+void exitSleep();                                   // khai bao truoc (dinh nghia o duoi)
 #define OTA_RING (64 * 1024)
 static uint8_t *otaRing = nullptr;
 static volatile uint32_t otaHead = 0, otaTail = 0;     // vong dem PSRAM: callback BLE ghi vao, loop ghi xuong flash
