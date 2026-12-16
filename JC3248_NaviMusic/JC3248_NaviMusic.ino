@@ -89,7 +89,7 @@
 #define NOTIF_UUID    "7a5c000b-6d1e-4f3a-9b52-0c3d8e1f2a10"
 #define LYR_UUID      "7a5c000c-6d1e-4f3a-9b52-0c3d8e1f2a10"
 #define OTA_UUID      "7a5c000d-6d1e-4f3a-9b52-0c3d8e1f2a10"
-#define FW_VERSION    "8.38"                 // GitHub Release + app doc so nay (CTRL FWV:<so>) de biet co ban moi
+#define FW_VERSION    "8.39"                 // GitHub Release + app doc so nay (CTRL FWV:<so>) de biet co ban moi
 // ===============================================================
 
 #include <Arduino.h>
@@ -1016,10 +1016,13 @@ class CfgCB : public NimBLECharacteristicCallbacks {
   }
 };
 
+// Gui kem gia tri (thu vien chep ngay tung tin). notify() khong doi so chi bao "da doi" va doc gia tri luc gui that:
+// 2 lenh lien tiep (vd FWV roi PC:1) thi tin dau bi tin sau de mat => app khong nhan duoc phien ban.
 void sendCmd(const char *cmd) {
   if (!bleConnected || !ctrlChar) return;
-  ctrlChar->setValue((const uint8_t *)cmd, strlen(cmd));
-  ctrlChar->notify();
+  size_t n = strlen(cmd);
+  ctrlChar->setValue((const uint8_t *)cmd, n);
+  ctrlChar->notify((const uint8_t *)cmd, n);
 }
 
 // Lenh dieu khien nhac: desktop mode => chi gui cho laptop (dien thoai khong bi dung / doi bai theo)
