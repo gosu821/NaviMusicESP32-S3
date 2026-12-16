@@ -48,7 +48,7 @@ App Android đi kèm: [gosu821/NaviMusic-APK](https://github.com/gosu821/NaviMus
 ### Cập nhật từ xa (qua app, bằng Bluetooth)
 - App tải `firmware_ota.bin` của bản mới nhất rồi gửi qua Bluetooth; ESP32 hiện thanh tiến trình, kiểm tra MD5, ghi vào vùng OTA còn trống rồi tự khởi động lại.
 - Mất điện hoặc rớt kết nối giữa chừng: ESP32 vẫn chạy bản cũ.
-- ESP32 báo phiên bản đang chạy cho app (`FW_VERSION`) để app biết có bản mới.
+- ESP32 báo phiên bản đang chạy cho app (`FW_VERSION`) để app biết có bản mới; app hỏi lại sau khi nối (CFG `FV`) nên không còn báo "?".
 - Lần đầu phải nạp bằng dây bản có hỗ trợ cập nhật qua Bluetooth (từ v8.36).
 
 ### Màn hình chờ

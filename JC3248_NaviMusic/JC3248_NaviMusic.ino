@@ -46,7 +46,7 @@
   THONG BAO/CUOC GOI/TOC DO (v8.27, v8.28 them Waze HUD Link; v8.30 bo OSM: CFG LR/LM/LW, CTRL WZ:): CFG L<km/h> gioi han toc do (0 tat); NOTIF S|id,id = dong bo, K|app|ten = cuoc goi, KX = het
     CTRL them: NDEL:<id[,id]> / NCLR (xoa tren ESP32), CALLA / CALLD (nghe / tu choi)
   DESKTOP MODE (v8.37): app Windows NaviMusic Desktop noi BLE song song voi dien thoai (toi da 3 ket noi).
-    CFG PC1 = ket noi nay la laptop => desktop mode (PC0 = laptop thoat) (AOD kieu 2); nhac/anh bia/loi/anh man cho chi nhan tu laptop, lenh nhac chi gui laptop.
+    CFG PC1 = ket noi nay la laptop => desktop mode (PC0 = laptop thoat). CFG FV = hoi phien ban (tra CTRL FWV:<so>). (AOD kieu 2); nhac/anh bia/loi/anh man cho chi nhan tu laptop, lenh nhac chi gui laptop.
     CFG DS<cpu>|<ram>|<pin -1 = khong co>|<sac 0/1> ; DK0/DK1 = man cho dong ho / anh. CTRL PC:1 / PC:0 bao dien thoai (laptop noi / ngat).
   NGU NHE (v8.23): CFG ZE0/1 bat/tat tu ngu, ZD<phut> ngu sau khi mat ket noi, ZI<phut> ngu khi khong cham (0 = tat), ZS ngu ngay, ZW thuc
     CTRL them: SLP:<0|1> ; VOLS:<+n|-n> = vuot len/xuong tren anh bia ; CFG V<0..100> = am luong (app bao lai de ve thanh)
@@ -89,7 +89,7 @@
 #define NOTIF_UUID    "7a5c000b-6d1e-4f3a-9b52-0c3d8e1f2a10"
 #define LYR_UUID      "7a5c000c-6d1e-4f3a-9b52-0c3d8e1f2a10"
 #define OTA_UUID      "7a5c000d-6d1e-4f3a-9b52-0c3d8e1f2a10"
-#define FW_VERSION    "8.37"                 // GitHub Release + app doc so nay (CTRL FWV:<so>) de biet co ban moi
+#define FW_VERSION    "8.38"                 // GitHub Release + app doc so nay (CTRL FWV:<so>) de biet co ban moi
 // ===============================================================
 
 #include <Arduino.h>
@@ -893,6 +893,7 @@ class CfgCB : public NimBLECharacteristicCallbacks {
   void onWrite(NimBLECharacteristic *c, NimBLEConnInfo &info) override {
     std::string v = c->getValue();
     if (v == "PC1") { pcConn = info.getConnHandle(); deskReq = true; dirty = true; return; }   // app Windows
+    if (v == "FV") { helloAt = (millis() - 2001) | 1; return; }   // app hoi phien ban (sau khi da dang ky nhan CTRL) => tra FWV ngay
     if (v == "PC0") { if (info.getConnHandle() == pcConn) { pcConn = 0xFFFF; deskOffReq = true; } return; }   // app Windows thoat
     if (v.size() >= 2 && v[0] == 'D' && v[1] == 'S') {                // DS<cpu %>|<ram %>|<pin %, -1 = khong co pin>|<dang sac 0/1>
       int a = -1, b = -1, cc = -1, d = 0;
