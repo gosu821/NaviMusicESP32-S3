@@ -45,7 +45,9 @@
     CTRL them: POP:<popup 0|1>   (moi 10 giay hoac khi doi)
   THONG BAO/CUOC GOI/TOC DO (v8.27, v8.28 them Waze HUD Link; v8.30 bo OSM: CFG LR/LM/LW, CTRL WZ:): CFG L<km/h> gioi han toc do (0 tat); NOTIF S|id,id = dong bo, K|app|ten = cuoc goi, KX = het
     CTRL them: NDEL:<id[,id]> / NCLR (xoa tren ESP32), CALLA / CALLD (nghe / tu choi)
-  CHE DO BAN (v8.24): CFG K1/K0 bat/tat (AOD kieu 2), W<nhiet>|<ma WMO>|<AQI> = thoi tiet
+  DESKTOP MODE (v8.37): app Windows NaviMusic Desktop noi BLE song song voi dien thoai (toi da 3 ket noi).
+    CFG PC1 = ket noi nay la laptop => desktop mode (AOD kieu 2); nhac/anh bia/loi/anh man cho chi nhan tu laptop, lenh nhac chi gui laptop.
+    CFG DS<cpu>|<ram>|<pin -1 = khong co>|<sac 0/1> ; DK0/DK1 = man cho dong ho / anh. CTRL PC:1 / PC:0 bao dien thoai (laptop noi / ngat).
   NGU NHE (v8.23): CFG ZE0/1 bat/tat tu ngu, ZD<phut> ngu sau khi mat ket noi, ZI<phut> ngu khi khong cham (0 = tat), ZS ngu ngay, ZW thuc
     CTRL them: SLP:<0|1> ; VOLS:<+n|-n> = vuot len/xuong tren anh bia ; CFG V<0..100> = am luong (app bao lai de ve thanh)
   PIN (v8.21): CFG BE0/1 bat/tat, BC<cell>, BL<mV 0%>, BH<mV 100%>, BD<he so x1000>, BK<mV pin that> = hieu chuan
@@ -87,7 +89,7 @@
 #define NOTIF_UUID    "7a5c000b-6d1e-4f3a-9b52-0c3d8e1f2a10"
 #define LYR_UUID      "7a5c000c-6d1e-4f3a-9b52-0c3d8e1f2a10"
 #define OTA_UUID      "7a5c000d-6d1e-4f3a-9b52-0c3d8e1f2a10"
-#define FW_VERSION    "8.36"                 // GitHub Release + app doc so nay (CTRL FWV:<so>) de biet co ban moi
+#define FW_VERSION    "8.37"                 // GitHub Release + app doc so nay (CTRL FWV:<so>) de biet co ban moi
 // ===============================================================
 
 #include <Arduino.h>
@@ -279,7 +281,14 @@ volatile bool aodTimeOk = false; volatile int64_t aodBase = 0; volatile uint32_t
 // ---- CHE DO BAN: app bat khi ESP32 cam USB-C o Wi-Fi nha; nen = anh AOD (co "anh trong ngay"), them dong ho / thoi tiet / AQI / bai dang phat ----
 volatile bool deskReq = false, deskOffReq = false;
 bool deskOn = false; uint8_t deskPrevMode = 0;
-volatile int deskTemp = -99, deskCode = -1, deskAqi = -1;
+// ---- DESKTOP MODE (app Windows NaviMusic Desktop noi qua BLE) ----
+// App Windows gui CFG "PC1" ngay khi noi => ket noi do la laptop: bat desktop mode, nhac / anh bia / loi / anh man cho lay tu laptop.
+// Dien thoai van noi song song (cuoc goi, thong bao, ban do). Laptop ngat => ve che do thuong.
+volatile uint16_t pcConn = 0xFFFF;               // ket noi cua laptop (0xFFFF = khong co)
+volatile int pcCpu = -1, pcRam = -1, pcBat = -1; volatile bool pcChg = false;   // CFG DS<cpu>|<ram>|<pin>|<sac>
+volatile uint8_t deskKind = 1;                   // CFG DK0 = man cho dong ho, DK1 = anh (anh nen Windows / anh tu chon)
+volatile uint16_t kickConn = 0xFFFF; volatile uint32_t kickAt = 0, helloAt = 0;   // helloAt: 2 s sau ket noi gui FWV + PC:x   // ket noi moi: sau 4 s neu khong phai laptop => ngat cac ket noi cu (ket noi "ma")
+static inline bool fromMusicSrc(uint16_t h) { return pcConn == 0xFFFF || h == pcConn; }
 volatile bool aodStateDirty = true;
 
 // ---- THONG BAO: danh sach + icon app ----
@@ -547,9 +556,8 @@ class ServerCB : public NimBLEServerCallbacks {
     connCount = connCount + 1;
     bleConnected = true;
     resetRxState();
-    // Chi giu ket noi MOI NHAT: ngat cac ket noi cu (thuong la ket noi "ma" con sot lai sau khi app tat/bat nhanh)
-    std::vector<uint16_t> peers = s->getPeerDevices();
-    for (uint16_t hnd : peers) if (hnd != info.getConnHandle()) s->disconnect(hnd);
+    // Ket noi moi: cho 4 s xem co phai laptop (CFG PC1) khong; neu la dien thoai => loop ngat cac ket noi cu (tru laptop)
+    kickConn = info.getConnHandle(); kickAt = millis(); helloAt = millis() | 1;
     NimBLEDevice::startAdvertising();          // tiep tuc quang ba de ket noi lai duoc ngay
     viewDirty = true; rotDirty = true; dirty = true;
     wakeReq = true; sleepDirty = true;         // dien thoai noi lai => thuc day
@@ -558,6 +566,7 @@ class ServerCB : public NimBLEServerCallbacks {
     if (connCount > 0) connCount = connCount - 1;
     bleConnected = (connCount > 0);            // truoc day: dat false ngay ca khi ket noi moi van song => ESP32 ngung bao ACK/man hinh
     if (info.getConnHandle() == hlpConn) hlpConn = BLE_HS_CONN_HANDLE_NONE;
+    if (info.getConnHandle() == pcConn) { pcConn = 0xFFFF; deskOffReq = true; }       // laptop ngat => thoat desktop mode
     if (!bleConnected) { resetRxState(); lyrClear(0); appWzLim = 0; }
     dirty = true;
     NimBLEDevice::startAdvertising();
@@ -583,6 +592,7 @@ class GpsCB : public NimBLECharacteristicCallbacks {
 
 class MediaCB : public NimBLECharacteristicCallbacks {
   void onWrite(NimBLECharacteristic *c, NimBLEConnInfo &info) override {
+    if (!fromMusicSrc(info.getConnHandle())) return;          // desktop mode: bo qua nhac cua dien thoai
     std::string v = c->getValue();
     std::string f[5];
     int k = 0;
@@ -650,6 +660,7 @@ class ImgCB : public NimBLECharacteristicCallbacks {
  public:
   explicit ImgCB(ImgRx *x) : r(x) {}
   void onWrite(NimBLECharacteristic *c, NimBLEConnInfo &info) override {
+    if (r == &coverRx && !fromMusicSrc(info.getConnHandle())) return;   // anh bia: chi nhan tu nguon nhac dang dung
     std::string v = c->getValue();
     const uint8_t *d = (const uint8_t *)v.data();
     size_t n = v.size();
@@ -694,6 +705,7 @@ class ImgCB : public NimBLECharacteristicCallbacks {
 // 0x21 = du lieu [0x21][seq][offset u32][payload], 0x22 = xoa toan bo AOD.
 class AodCB : public NimBLECharacteristicCallbacks {
   void onWrite(NimBLECharacteristic *c, NimBLEConnInfo &info) override {
+    if (!fromMusicSrc(info.getConnHandle())) return;          // desktop mode: anh man cho do laptop gui
     std::string v = c->getValue();
     const uint8_t *d = (const uint8_t *)v.data();
     size_t n = v.size();
@@ -781,6 +793,7 @@ static void lyrClear(uint8_t song) {
 
 class LyrCB : public NimBLECharacteristicCallbacks {
   void onWrite(NimBLECharacteristic *c, NimBLEConnInfo &info) override {
+    if (!fromMusicSrc(info.getConnHandle())) return;          // desktop mode: loi bai hat tu laptop
     std::string v = c->getValue();
     const uint8_t *d = (const uint8_t *)v.data();
     size_t n = v.size();
@@ -879,6 +892,14 @@ static void parseWA(const char *src, HAlert *t, int &n, int &av, int &al) {
 class CfgCB : public NimBLECharacteristicCallbacks {
   void onWrite(NimBLECharacteristic *c, NimBLEConnInfo &info) override {
     std::string v = c->getValue();
+    if (v == "PC1") { pcConn = info.getConnHandle(); deskReq = true; dirty = true; return; }   // app Windows
+    if (v.size() >= 2 && v[0] == 'D' && v[1] == 'S') {                // DS<cpu %>|<ram %>|<pin %, -1 = khong co pin>|<dang sac 0/1>
+      int a = -1, b = -1, cc = -1, d = 0;
+      sscanf(v.c_str() + 2, "%d|%d|%d|%d", &a, &b, &cc, &d);
+      pcCpu = a; pcRam = b; pcBat = cc; pcChg = (d != 0); aodNeedDraw = true; dirty = true;
+      return;
+    }
+    if (v.size() >= 3 && v[0] == 'D' && v[1] == 'K') { deskKind = (v[2] == '0') ? 0 : 1; aodNeedDraw = true; return; }
     if (v.size() >= 3 && v[0] == 'R' && v[1] == 'R') {     // RR<i>|<n>|<ten bai>|<ca si>|<app>
       std::string f[5]; int k = 0;
       for (size_t j = 2; j < v.size(); j++) { if (v[j] == '|') { if (++k >= 5) break; } else f[k] += v[j]; }
@@ -902,7 +923,8 @@ class CfgCB : public NimBLECharacteristicCallbacks {
         case 'P': aodMusicSec = (uint32_t)atoi(a); aodSaveDirty = true; break;
         case 'S': { int s = atoi(a); aodSwitchSec = (uint32_t)(s < 3 ? 3 : s); aodSaveDirty = true; } break;
         case 'R': aodRandom = (a[0] == '1'); aodSaveDirty = true; break;
-        case 'M': aodMode = (a[0] == '1') ? 1 : 0; aodSaveDirty = true; aodNeedDraw = true; aodStateDirty = true; break;
+        case 'M': if (deskOn) { deskPrevMode = (a[0] == '1') ? 1 : 0; break; }   // desktop mode giu kieu 2, nho lua chon cho luc thoat
+                  aodMode = (a[0] == '1') ? 1 : 0; aodSaveDirty = true; aodNeedDraw = true; aodStateDirty = true; break;
         case 'C': {                                         // AC<epoch UTC>|<lech mui gio (phut)>
           long long ep = atoll(a);
           const char *bar = strchr(a, '|');
@@ -936,7 +958,6 @@ class CfgCB : public NimBLECharacteristicCallbacks {
       batFilterReset = true; cfgSaveDirty = true; batDirty = true; dirty = true; aodNeedDraw = true;
       return;
     }
-    if (v.size() >= 2 && v[0] == 'K') { if (v[1] == '1') deskReq = true; else deskOffReq = true; return; }   // K1/K0 = bat/tat che do Ban
     if (v.size() >= 2 && v[0] == 'W' && v[1] == 'A') {      // WA<k,d,v;k,d,v;...>|<vung cam vuot 0/1>,<met con lai> (Waze Mod, gan -> xa)
       HAlert t[3]; int n = 0, av = 0, al = 0;
       parseWA(v.c_str() + 2, t, n, av, al);
@@ -945,12 +966,6 @@ class CfgCB : public NimBLECharacteristicCallbacks {
       halN = n; halAvg = av; halAvgL = al; halAt = millis();
       portEXIT_CRITICAL(&mux);
       dirty = true;
-      return;
-    }
-    if (v.size() >= 2 && v[0] == 'W') {                    // W<nhiet do>|<ma thoi tiet WMO>|<AQI>
-      int t = -99, c = -1, a = -1;
-      sscanf(v.c_str() + 1, "%d|%d|%d", &t, &c, &a);
-      deskTemp = t; deskCode = c; deskAqi = a; aodNeedDraw = true;
       return;
     }
     if (v.size() >= 2 && v[0] == 'Z') {                    // ---- NGU NHE ----
@@ -964,7 +979,7 @@ class CfgCB : public NimBLECharacteristicCallbacks {
       }
       return;
     }
-    if (v.size() >= 2 && v[0] == 'V' && v[1] >= '0' && v[1] <= '9') {   // V<0..100> = am luong hien tai (app bao sau khi vuot)
+    if (v.size() >= 2 && v[0] == 'V' && v[1] >= '0' && v[1] <= '9' && fromMusicSrc(info.getConnHandle())) {   // V<0..100> = am luong hien tai (app bao sau khi vuot)
       volPct = atoi(v.c_str() + 1); if (volPct > 100) volPct = 100;
       volFlashUntil = millis() + 1200; dirty = true;
       return;
@@ -1003,6 +1018,13 @@ void sendCmd(const char *cmd) {
   if (!bleConnected || !ctrlChar) return;
   ctrlChar->setValue((const uint8_t *)cmd, strlen(cmd));
   ctrlChar->notify();
+}
+
+// Lenh dieu khien nhac: desktop mode => chi gui cho laptop (dien thoai khong bi dung / doi bai theo)
+void sendMusicCmd(const char *cmd) {
+  if (!bleConnected || !ctrlChar) return;
+  if (pcConn == 0xFFFF) { sendCmd(cmd); return; }
+  ctrlChar->notify((const uint8_t *)cmd, strlen(cmd), pcConn);
 }
 
 // Bao cho dien thoai biet man hinh dang hien (de no chi tai ban do / anh bia khi can)
@@ -1599,14 +1621,14 @@ void placeButtons() {
 
 void onButton(uint8_t id) {
   switch (id) {
-    case B_VOLD: sendCmd("VOL_DOWN");   break;
-    case B_PREV: sendCmd("PREV");       break;
-    case B_PLAY: sendCmd("PLAY_PAUSE"); break;
-    case B_NEXT: sendCmd("NEXT");       break;
-    case B_VOLU: sendCmd("VOL_UP");     break;
+    case B_VOLD: sendMusicCmd("VOL_DOWN");   break;
+    case B_PREV: sendMusicCmd("PREV");       break;
+    case B_PLAY: sendMusicCmd("PLAY_PAUSE"); break;
+    case B_NEXT: sendMusicCmd("NEXT");       break;
+    case B_VOLU: sendMusicCmd("VOL_UP");     break;
     case B_MODE: if (mapEnabled) uiMode = (uiMode + 1) % 3; break;
     case B_ROT:  pendingRot = (rot + 1) & 3; break;
-    case B_SYNC: sendCmd("SYNC"); break;                     // app: nap lai nhac + anh bia
+    case B_SYNC: sendMusicCmd("SYNC"); break;                     // app: nap lai nhac + anh bia
 #if MAP_SOURCE == 0
     case B_ZIN:  wantZoom = nextZoom(wantZoom, +1); break;
     case B_ZOUT: wantZoom = nextZoom(wantZoom, -1); break;
@@ -1652,7 +1674,7 @@ void handleTouch() {
   static uint32_t tapUp = 0;
   const uint32_t TAP_GAP = 280;                    // nha tay -> dat tay lan sau <= 280 ms thi tinh la cung chuoi
   auto fireTaps = [&]() {
-    if (tapN == 2) { sendCmd("PLAY_PAUSE"); flashDir = 2; flashUntil = millis() + 450; dirty = true; }
+    if (tapN == 2) { sendMusicCmd("PLAY_PAUSE"); flashDir = 2; flashUntil = millis() + 450; dirty = true; }
     else if (tapN >= 3 && lyrAvail) { lyrOn = !lyrOn; dirty = true; }
     tapN = 0;
   };
@@ -1701,13 +1723,13 @@ void handleTouch() {
     uint32_t dur = st.t1 - st.t0;
     if (abs(dx) > 60 && abs(dx) > 2 * abs(dy) && dur < 1200) {
       tapN = 0;
-      if (dx < 0) { sendCmd("NEXT"); flashDir = 1; } else { sendCmd("PREV"); flashDir = -1; }
+      if (dx < 0) { sendMusicCmd("NEXT"); flashDir = 1; } else { sendMusicCmd("PREV"); flashDir = -1; }
       flashUntil = millis() + 450; dirty = true;
     } else if (abs(dy) > 50 && abs(dy) > 2 * abs(dx) && dur < 1500) {
       tapN = 0;
       int n = abs(dy) / 60; if (n < 1) n = 1; if (n > 5) n = 5;
       char b[16]; snprintf(b, sizeof(b), "VOLS:%d", dy < 0 ? n : -n);
-      sendCmd(b);
+      sendMusicCmd(b);
       volDir = dy < 0 ? 1 : -1; volFlashUntil = millis() + 1200; dirty = true;
     } else if (st.maxd < 25 && dur < 400) {
       if (tapN && st.t0 - tapUp > TAP_GAP) fireTaps();      // chuoi cu da xong tu truoc
@@ -2626,7 +2648,6 @@ void shadeTouch(bool t, int x, int y) {
   }
 }
 
-static uint16_t aqiCol(int a);
 // Gio hien tai (theo dong ho app dong bo); false = chua dong bo
 static bool deskNowHM(int &hh, int &mm) {
   if (!aodTimeOk) return false;
@@ -2648,19 +2669,16 @@ void drawTopBar(const Gps &g, const char *z) {
     txtCenter(nb, 75, 10, 1, C_TXT);
   }
   (void)z;                                           // bo nhan zoom (Z14) o thanh tren: de cho bien toc do
-  if (deskOn && !viewMap) {                          // che do Ban (o nha): gio + thoi tiet + AQI thay cho toc do
+  if (deskOn && !viewMap) {                          // desktop mode: gio + CPU / RAM / pin laptop thay cho toc do
     int xr = SW - 6, hh, mm;
     if (deskNowHM(hh, mm)) { char tb[8]; snprintf(tb, sizeof(tb), "%02d:%02d", hh, mm); xr -= 60; txt(tb, xr, 6, 2, C_TXT, 5); xr -= 10; }
-    if (deskAqi >= 0) {
-      char ab[12]; snprintf(ab, sizeof(ab), "AQI %d", deskAqi);
-      xr -= (int)strlen(ab) * 6; txt(ab, xr, 10, 1, C_DIM, 8);
-      gfx->fillCircle(xr - 7, 13, 3, aqiCol(deskAqi)); xr -= 16;
-    }
-    if (deskTemp > -99) {
-      char tb[8]; snprintf(tb, sizeof(tb), "%d", deskTemp);
-      int nw = (int)strlen(tb) * 6, w = nw + 11;
-      if (xr - w > 126) { xr -= w; txt(tb, xr, 10, 1, C_TXT, 4); gfx->drawCircle(xr + nw + 2, 10, 1, C_TXT); txt("C", xr + nw + 5, 10, 1, C_TXT, 1); }
-    }
+    char sb[40]; int n = 0; sb[0] = 0;
+    if (pcCpu >= 0) n += snprintf(sb + n, sizeof(sb) - n, "CPU %d%%  ", (int)pcCpu);
+    if (pcRam >= 0) n += snprintf(sb + n, sizeof(sb) - n, "RAM %d%%  ", (int)pcRam);
+    if (pcBat >= 0) n += snprintf(sb + n, sizeof(sb) - n, "%s%d%%", pcChg ? "+" : "", (int)pcBat);
+    while (n > 0 && sb[n - 1] == ' ') sb[--n] = 0;
+    int w = n * 6;
+    if (n > 0 && xr - w > 126) txt(sb, xr - w, 10, 1, C_DIM, n);
   } else if (mapEnabled) {
     char sp[16]; snprintf(sp, sizeof(sp), "%d km/h", (int)(g.speed + 0.5f));
     int sx = SW - 6 - (int)strlen(sp) * 12;
@@ -3334,22 +3352,21 @@ static void aodClock() {
   txtCenter(ds, SW / 2 + ox, y0 + dh + 22, 4, C_DIM);
 }
 
-// ---- CHE DO BAN: the duoi man hinh (dong ho nho + ngay | thoi tiet + AQI | bai dang phat) ----
-static const char *wxText(int c) {
-  if (c < 0) return "";
-  if (c == 0) return "Troi quang";
-  if (c <= 2) return "It may";
-  if (c == 3) return "Nhieu may";
-  if (c == 45 || c == 48) return "Suong mu";
-  if (c >= 51 && c <= 67) return "Mua";
-  if (c >= 71 && c <= 77) return "Tuyet";
-  if (c >= 80 && c <= 82) return "Mua rao";
-  if (c >= 95) return "Dong";
-  return "";
+// ---- DESKTOP MODE: the duoi man hinh (dong ho nho + ngay | CPU / RAM / pin laptop | bai dang phat) ----
+// Thanh ngang nho: nhan + % (mau theo muc tai)
+static void pcBar(int x, int y, int w, const char *lb, int v, bool good) {
+  txt(lb, x, y, 1, C_DIM, 4);
+  int bx = x + 28, bw = w - 28 - 30;
+  gfx->fillRoundRect(bx, y + 1, bw, 6, 3, C_BTN);
+  if (v >= 0) {
+    int f = bw * (v > 100 ? 100 : v) / 100;
+    uint16_t col = good ? (v <= 20 ? C_BAD : C_OK) : (v >= 85 ? C_BAD : (v >= 60 ? 0xFD20 : C_OK));
+    if (f > 0) gfx->fillRoundRect(bx, y + 1, f, 6, 3, col);
+    char b[8]; snprintf(b, sizeof(b), "%d%%", v); txt(b, bx + bw + 4, y, 1, C_TXT, 4);
+  } else txt("--", bx + bw + 4, y, 1, C_DIM, 4);
 }
-static uint16_t aqiCol(int a) { return a <= 50 ? C_OK : (a <= 100 ? 0xFFE0 : (a <= 150 ? 0xFD20 : C_BAD)); }
-static void deskOverlay() {
-  const int ph = 116, px = 8, pw = SW - 16, py = SH - ph - 8;
+static void deskOverlay(bool mid) {                              // mid = man cho dong ho: dat the giua man hinh
+  const int ph = 116, px = 8, pw = SW - 16, py = mid ? (SH - ph) / 2 : SH - ph - 8;
   gfx->fillRoundRect(px, py, pw, ph, 16, C_BG);
   const int dw = 28, dh = 50, g = 5, c = 12;
   int x0 = px + 14, y0 = py + 12;
@@ -3369,21 +3386,11 @@ static void deskOverlay() {
     char ds[16]; snprintf(ds, sizeof(ds), "%02d/%02d/%04d", d, mo, y);
     txt(ds, x0, y0 + dh + 8, 1, C_DIM, 12);
   } else txt(T("Chua dong bo gio"), x0, y0 + 18, 1, C_DIM, 20);
-  int rx = x0 + 4 * dw + 3 * g + c + 18;                       // cot phai: thoi tiet
+  int rx = x0 + 4 * dw + 3 * g + c + 18;                       // cot phai: tai laptop
   int rw = px + pw - 10 - rx;
-  if (deskTemp > -99) {
-    char tb[8]; snprintf(tb, sizeof(tb), "%d", deskTemp);
-    txt(tb, rx, y0 + 2, 3, C_TXT, 4);
-    int tx = rx + (int)strlen(tb) * 18 + 3;
-    gfx->drawCircle(tx + 2, y0 + 4, 2, C_TXT);
-    txt("C", tx + 7, y0 + 2, 2, C_TXT, 1);
-    txt(T(wxText(deskCode)), rx, y0 + 30, 1, C_DIM, rw / 6);
-  }
-  if (deskAqi >= 0) {
-    gfx->fillCircle(rx + 4, y0 + 49, 4, aqiCol(deskAqi));
-    char ab[12]; snprintf(ab, sizeof(ab), "AQI %d", deskAqi);
-    txt(ab, rx + 13, y0 + 45, 1, C_TXT, 10);
-  }
+  pcBar(rx, y0 + 4, rw, "CPU", pcCpu, false);
+  pcBar(rx, y0 + 22, rw, "RAM", pcRam, false);
+  if (pcBat >= 0) pcBar(rx, y0 + 40, rw, pcChg ? "PIN+" : "PIN", pcBat, true);
   char tl[100], ar[100]; bool pl;
   portENTER_CRITICAL(&mux);
   strncpy(tl, media.title, 99); tl[99] = 0; strncpy(ar, media.artist, 99); ar[99] = 0; pl = media.playing;
@@ -3456,7 +3463,7 @@ void aodTick() {
   if (shadeOpen && shadeMq) aodNeedDraw = true;                 // chu chay trong bang thong bao
   if (!shadeOpen && pop.on && popMq) aodNeedDraw = true;        // chu chay trong popup
   if (aodMode != 1) {
-    if (aodMode == 2 && now - lastClock >= 1000) { lastClock = now; aodNeedDraw = true; }   // che do Ban: dong ho chay tung giay
+    if (aodMode == 2 && now - lastClock >= 1000) { lastClock = now; aodNeedDraw = true; }   // desktop mode: dong ho chay tung giay
     if (aodItemCount(land ? 0 : 1) > 1 && now - aodItemAt > aodSwitchSec * 1000UL) aodNextItem();
     if (aodCnt > 1 && aodFirst >= 0) {
       uint16_t dl = aodF[aodFirst + aodFi].delayMs; if (dl < 60) dl = 60;
@@ -3465,7 +3472,9 @@ void aodTick() {
   } else if (now - lastClock >= 1000) { lastClock = now; aodNeedDraw = true; }
   if (!aodNeedDraw) return;
   aodNeedDraw = false;
+  bool deskClock = (aodMode == 2 && deskKind == 0);              // desktop mode + man cho dong ho
   if (aodMode == 1) aodClock();
+  else if (deskClock) gfx->fillScreen(C_BG);
   else if (aodCnt > 0 && aodFirst >= 0) {
     if (!aodDrawFrame(aodF[aodFirst + aodFi])) { gfx->fillScreen(C_BG); txtCenter(T("Anh AOD loi"), SW / 2, SH / 2 - 8, 2, C_BAD); }
     aodFrameAt = millis();
@@ -3476,7 +3485,7 @@ void aodTick() {
       txtCenter(T("Them anh/GIF trong app"), SW / 2, SH / 2 + 6, 1, C_DIM);
     }
   }
-  if (aodMode == 2) deskOverlay();
+  if (aodMode == 2) deskOverlay(deskClock);
   aodChips();
   finishFrame();
 }
@@ -3845,9 +3854,17 @@ void loop() {
   hlpPoll();
   if (otaPoll()) return;                           // dang cap nhat firmware: chi nhan + ghi flash
   {                                                // bao so phien ban firmware cho app (1 lan moi ket noi)
-    static bool fwvSent = false;
-    if (!bleConnected) fwvSent = false;
-    else if (!fwvSent && millis() - lastConnMs < 600000) { fwvSent = true; sendCmd("FWV:" FW_VERSION); }
+    if (helloAt && millis() - helloAt > 2000) {            // moi ket noi moi (da kip dang ky nhan): bao phien ban + trang thai laptop
+      helloAt = 0;
+      if (bleConnected) { sendCmd("FWV:" FW_VERSION); sendCmd(pcConn != 0xFFFF ? "PC:1" : "PC:0"); }
+    }
+    if (kickAt && millis() - kickAt > 4000) {               // ket noi moi khong phai laptop => bo ket noi "ma" cu cua dien thoai
+      uint16_t keep = kickConn; kickAt = 0;
+      if (keep != pcConn) {
+        NimBLEServer *sv = NimBLEDevice::getServer();
+        if (sv) { std::vector<uint16_t> peers = sv->getPeerDevices(); for (uint16_t hnd : peers) if (hnd != keep && hnd != pcConn) sv->disconnect(hnd); }
+      }
+    }
   }
   if (pendingIntro > 0) { int ms = pendingIntro; pendingIntro = 0; placeButtons(); drawIntro(ms, T("Xem thu intro")); }
 
@@ -3933,11 +3950,16 @@ void loop() {
     if (wakeReq) { wakeReq = false; exitSleep(); }
     if (deskReq) {                                   // bat che do Ban: vao AOD kieu 2
       deskReq = false;
+      sendCmd("PC:1");                                // dien thoai: ngung gui nhac / anh bia / loi / anh man cho
+      lyrClear(0);
       if (!deskOn) { deskOn = true; deskPrevMode = (aodMode == 2) ? 0 : aodMode; aodMode = 2; if (sleepOn) exitSleep(); if (!aodActive && !media.playing) aodEnter(); aodNeedDraw = true; aodStateDirty = true; dirty = true; }   // dang phat nhac => giu man hinh nhac day du
     }
     if (deskOffReq) {
       deskOffReq = false;
       if (deskOn) { deskOn = false; dirty = true; if (aodMode == 2) { aodMode = deskPrevMode; if (aodActive) aodExit(); } }
+      pcCpu = pcRam = pcBat = -1; lyrClear(0); aodStateDirty = true;
+      sendCmd("PC:0");                                // dien thoai: gui lai nhac + anh bia + loi + anh man cho
+
     }
     if (sleepReq) { sleepReq = false; enterSleep(false); }
     bool navS = nav.active && millis() - nav.ms < 180000;

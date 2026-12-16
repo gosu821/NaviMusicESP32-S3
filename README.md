@@ -51,12 +51,20 @@ App Android đi kèm: [gosu821/NaviMusic-APK](https://github.com/gosu821/NaviMus
 - ESP32 báo phiên bản đang chạy cho app (`FW_VERSION`) để app biết có bản mới.
 - Lần đầu phải nạp bằng dây bản có hỗ trợ cập nhật qua Bluetooth (từ v8.36).
 
-### Màn hình chờ và Chế độ Bàn
+### Màn hình chờ
 - AOD: đồng hồ, ảnh, chạm 2 lần để vào màn chính.
-- Chế độ Bàn: ảnh nền Bing mỗi ngày, nhiệt độ và AQI trên thanh trên, màn nhạc đầy đủ.
+
+### Desktop mode (laptop Windows)
+- Kết nối cùng lúc điện thoại và laptop (app [NaviMusic Desktop](https://github.com/gosu821/NaviMusic-Desktop-)).
+- Laptop nối vào: tự bật desktop mode. Nhạc, ảnh bìa, lời bài hát và nút điều khiển dùng nhạc của laptop.
+- Điện thoại vẫn lo cuộc gọi, thông báo, bản đồ và cảnh báo tốc độ.
+- Thanh trên hiện giờ, CPU, RAM và pin laptop. Thẻ dưới màn chờ có đồng hồ, thanh CPU / RAM / pin và bài đang phát.
+- Màn chờ chọn được: đồng hồ, ảnh nền Windows hoặc ảnh tự chọn (trình chiếu).
+- Laptop ngắt: tự về chế độ thường, điện thoại gửi lại nhạc và ảnh.
 
 ## Giao tiếp với app (BLE)
 
+- Tối đa 3 kết nối BLE cùng lúc (điện thoại + laptop).
 - Dịch vụ NaviMusic: ảnh bản đồ / ảnh bìa, chỉ đường, nhạc, thông báo, lời bài hát, cấu hình (CFG), lệnh điều khiển (CTRL) và cập nhật firmware (OTA).
 - Dịch vụ Waze HUD Link (HLP/1): UUID dịch vụ `8a7e0001-4d6e-4c48-9a9d-484c504c0001`.
 - Quảng bá: gói chính chứa UUID Waze HUD Link, gói phụ chứa UUID NaviMusic và tên `NaviMusic`.
