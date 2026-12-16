@@ -79,5 +79,5 @@ App Android đi kèm: [gosu821/NaviMusic-APK](https://github.com/gosu821/NaviMus
 Mục này tự cập nhật theo commit phát hành mới nhất (dạng `vX.Y: mô tả`, workflow `.github/workflows/readme.yml`).
 
 <!-- CHANGELOG:START -->
-- **v8.37** (2026-12-16): an Gan day trong desktop mode, them CFG PC0
+- **v8.38** (2026-12-16): tra phien ban khi app hoi (CFG FV), het loi app bao ESP32 "?"
 <!-- CHANGELOG:END -->
