@@ -46,7 +46,7 @@
   THONG BAO/CUOC GOI/TOC DO (v8.27, v8.28 them Waze HUD Link; v8.30 bo OSM: CFG LR/LM/LW, CTRL WZ:): CFG L<km/h> gioi han toc do (0 tat); NOTIF S|id,id = dong bo, K|app|ten = cuoc goi, KX = het
     CTRL them: NDEL:<id[,id]> / NCLR (xoa tren ESP32), CALLA / CALLD (nghe / tu choi)
   DESKTOP MODE (v8.37): app Windows NaviMusic Desktop noi BLE song song voi dien thoai (toi da 3 ket noi).
-    CFG PC1 = ket noi nay la laptop => desktop mode (AOD kieu 2); nhac/anh bia/loi/anh man cho chi nhan tu laptop, lenh nhac chi gui laptop.
+    CFG PC1 = ket noi nay la laptop => desktop mode (PC0 = laptop thoat) (AOD kieu 2); nhac/anh bia/loi/anh man cho chi nhan tu laptop, lenh nhac chi gui laptop.
     CFG DS<cpu>|<ram>|<pin -1 = khong co>|<sac 0/1> ; DK0/DK1 = man cho dong ho / anh. CTRL PC:1 / PC:0 bao dien thoai (laptop noi / ngat).
   NGU NHE (v8.23): CFG ZE0/1 bat/tat tu ngu, ZD<phut> ngu sau khi mat ket noi, ZI<phut> ngu khi khong cham (0 = tat), ZS ngu ngay, ZW thuc
     CTRL them: SLP:<0|1> ; VOLS:<+n|-n> = vuot len/xuong tren anh bia ; CFG V<0..100> = am luong (app bao lai de ve thanh)
@@ -893,6 +893,7 @@ class CfgCB : public NimBLECharacteristicCallbacks {
   void onWrite(NimBLECharacteristic *c, NimBLEConnInfo &info) override {
     std::string v = c->getValue();
     if (v == "PC1") { pcConn = info.getConnHandle(); deskReq = true; dirty = true; return; }   // app Windows
+    if (v == "PC0") { if (info.getConnHandle() == pcConn) { pcConn = 0xFFFF; deskOffReq = true; } return; }   // app Windows thoat
     if (v.size() >= 2 && v[0] == 'D' && v[1] == 'S') {                // DS<cpu %>|<ram %>|<pin %, -1 = khong co pin>|<dang sac 0/1>
       int a = -1, b = -1, cc = -1, d = 0;
       sscanf(v.c_str() + 2, "%d|%d|%d|%d", &a, &b, &cc, &d);
@@ -1686,7 +1687,8 @@ void handleTouch() {
       int sdx = st.x1 - st.x0, sdy = st.y1 - st.y0;
       bool tap = st.maxd < 25 && st.t1 - st.t0 < 600;
       bool hswipe = abs(sdx) > 60 && abs(sdx) > 2 * abs(sdy) && st.t1 - st.t0 < 1200;
-      if (!land) {
+      if (deskOn) { recOpen = false; }                // desktop mode: khong co "Gan day" (lich su nhac cua dien thoai)
+      else if (!land) {
         int cx, cy, cw, ch; recChipRect(cx, cy, cw, ch);
         if (st.x0 >= cx - 6 && st.x0 < cx + cw + 6 && st.y0 >= cy - 6 && st.y0 < cy + ch + 6) {
           if (tap) { recOpen = !recOpen; if (recOpen) recAsk(4); dirty = true; tapN = 0; }
@@ -2967,8 +2969,7 @@ void renderMusic(const Gps &g, const Media &m, const Nav &nv, bool navOn, bool i
     drawMarquee(1, m.artist, 6, 374, SW - 12, 2, C_DIM, C_PANEL, 0);
     drawMarquee(2, nx, 6, 402, SW - 12 - 44, 1, C_ACC, C_PANEL, 0);
     if (lyrAvail && lyrPool && lyrImg) { if (lyrOn) lyBlit(0, 28); lyDrawChip(); }
-    recDrawChip();
-    if (recOpen) recDrawPanel();
+    if (!deskOn) { recDrawChip(); if (recOpen) recDrawPanel(); }
   } else {
     gfx->fillScreen(C_PANEL);
     if (haveCover && coverFrame) gfx->draw16bitRGBBitmap(0, 28, coverFrame, coverW, coverH);
@@ -2981,8 +2982,10 @@ void renderMusic(const Gps &g, const Media &m, const Nav &nv, bool navOn, bool i
     drawMarquee(1, m.artist, 298, 76, SW - 302, 1, C_DIM, C_PANEL, 292);
     drawMarquee(2, nx, 298, 100, SW - 302, 1, C_ACC, C_PANEL, 292);
     if (lyrAvail && lyrPool && lyrImg) { if (lyrOn) lyBlit(0, 28); lyDrawChip(); }
-    if (bleConnected && (recN < 0 || recAskAt == 0) && millis() - recAskAt > 5000) recAsk(3);   // ngang: tu tai danh sach
-    recDrawLand();
+    if (!deskOn) {
+      if (bleConnected && (recN < 0 || recAskAt == 0) && millis() - recAskAt > 5000) recAsk(3);   // ngang: tu tai danh sach
+      recDrawLand();
+    }
   }
   drawTopBar(g, "");
   if (navOn) drawNavBanner(nv, iconOk);
