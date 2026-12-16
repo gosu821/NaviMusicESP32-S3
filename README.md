@@ -79,5 +79,5 @@ App Android đi kèm: [gosu821/NaviMusic-APK](https://github.com/gosu821/NaviMus
 Mục này tự cập nhật theo commit phát hành mới nhất (dạng `vX.Y: mô tả`, workflow `.github/workflows/readme.yml`).
 
 <!-- CHANGELOG:START -->
-- **v8.36** (2026-12-07): nhận cập nhật firmware qua Bluetooth (OTA, kiểm tra MD5, thanh tiến trình), báo phiên bản cho app, tự phát hành GitHub Release
+- **v8.37** (2026-12-16): desktop mode moi (laptop Windows qua BLE), nhieu ket noi, bo thoi tiet/Bing
 <!-- CHANGELOG:END -->
