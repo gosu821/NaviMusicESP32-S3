@@ -79,5 +79,5 @@ App Android đi kèm: [gosu821/NaviMusic-APK](https://github.com/gosu821/NaviMus
 Mục này tự cập nhật theo commit phát hành mới nhất (dạng `vX.Y: mô tả`, workflow `.github/workflows/readme.yml`).
 
 <!-- CHANGELOG:START -->
-- **v8.40** (2026-12-17): lời bài hát cuộn mượt, khung cố định, câu đang hát sáng dần từng chữ (nhận thời gian từng chữ 0x44)
+- **v8.41** (2026-12-18): lời bài hát mượt hơn: chỉ vẽ lại khung lời mỗi khung hình, nền mờ tính sẵn
 <!-- CHANGELOG:END -->
