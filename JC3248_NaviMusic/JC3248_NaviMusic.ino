@@ -90,7 +90,7 @@
 #define NOTIF_UUID    "7a5c000b-6d1e-4f3a-9b52-0c3d8e1f2a10"
 #define LYR_UUID      "7a5c000c-6d1e-4f3a-9b52-0c3d8e1f2a10"
 #define OTA_UUID      "7a5c000d-6d1e-4f3a-9b52-0c3d8e1f2a10"
-#define FW_VERSION    "8.40"                 // GitHub Release + app doc so nay (CTRL FWV:<so>) de biet co ban moi
+#define FW_VERSION    "8.41"                 // GitHub Release + app doc so nay (CTRL FWV:<so>) de biet co ban moi
 // ===============================================================
 
 #include <Arduino.h>
@@ -2921,6 +2921,9 @@ static int lyLit(int ci, const char *buf, uint8_t *lit) {
   return G;
 }
 
+uint16_t *lyBg = nullptr;                                   // nen da lam toi (cache)
+static uint32_t lyBgKey = 0xFFFFFFFFu;
+
 // Cuon muot: vi tri cuon dang hien (px) chay toi dich khi doi dong
 static int32_t lyScrollFrom = 0, lyScrollTo = 0, lyScrollNow = 0;
 static uint32_t lyScrollAt = 0;
@@ -2940,19 +2943,26 @@ static void lyCompose(int ci) {
     lyScrollNow = lyScrollFrom + (int32_t)((lyScrollTo - lyScrollFrom) * e);
   }
 
-  int py0 = lyAH - lyPH;                          // nen: phan anh bia phia sau, toi di 75%
-  for (int y = 0; y < lyPH; y++) {
-    uint16_t *row = lyrImg + y * lyAW;
-    int sy = py0 + y;
-    if (haveCover && coverFrame && sy < coverH) {
-      const uint16_t *src = coverFrame + sy * coverW;
-      for (int x = 0; x < lyAW; x++) {
-        if (x < coverW) { uint16_t p = src[x]; p = (p & 0xF7DE) >> 1; p = (p & 0xF7DE) >> 1; row[x] = p; }
-        else row[x] = 0x0841;
-      }
-    } else for (int x = 0; x < lyAW; x++) row[x] = 0x0841;
+  // nen: phan anh bia phia sau, toi di 75%; tinh 1 lan moi khi bia / bo cuc doi, moi khung chi chep lai
+  uint32_t bk = (coverGen * 31u) ^ (haveCover ? 0x1234u : 0) ^ ((uint32_t)lyAW << 20) ^ ((uint32_t)lyPH << 8) ^ (uint32_t)lyAH;
+  if (!lyBg || bk != lyBgKey) {
+    uint16_t *dst = lyBg ? lyBg : lyrImg;
+    int py0 = lyAH - lyPH;
+    for (int y = 0; y < lyPH; y++) {
+      uint16_t *row = dst + y * lyAW;
+      int sy = py0 + y;
+      if (haveCover && coverFrame && sy < coverH) {
+        const uint16_t *src = coverFrame + sy * coverW;
+        for (int x = 0; x < lyAW; x++) {
+          if (x < coverW) { uint16_t p = src[x]; p = (p & 0xF7DE) >> 1; p = (p & 0xF7DE) >> 1; row[x] = p; }
+          else row[x] = 0x0841;
+        }
+      } else for (int x = 0; x < lyAW; x++) row[x] = 0x0841;
+    }
+    for (int x = 0; x < lyAW; x++) dst[x] = 0x2104;        // vach mo o dinh khung
+    lyBgKey = bk;
   }
-  for (int x = 0; x < lyAW; x++) lyrImg[x] = 0x2104;       // vach mo o dinh khung
+  if (lyBg) memcpy(lyrImg, lyBg, (size_t)lyAW * lyPH * 2);
 
   const int pad = 7, fade = 26;
   char buf[200]; int rs[LY_NRMAX], re[LY_NRMAX], n;
@@ -3927,6 +3937,7 @@ void setup() {
   lyrPool = (uint8_t *)ps_malloc(LYR_POOL);
   lyrImg = (uint16_t *)ps_malloc((size_t)320 * 320 * 2);
   lyrW = (LyW *)ps_malloc((size_t)LYR_MAXL * LYW_MAX * sizeof(LyW));
+  lyBg = (uint16_t *)ps_malloc((size_t)320 * (LY_ROWS * LY_LH + 14) * 2);
   if (!lyrPool || !lyrImg) Serial.println("CANH BAO: khong cap phat duoc PSRAM cho Lyrics");
   if (iconPx) memset(iconPx, 0, (size_t)NICON_SLOTS * 2048);
   { const uint32_t tryKb[4] = {5120, 4096, 3072, 2048};
@@ -4127,11 +4138,18 @@ void loop() {
   static uint32_t lastRender = 0, lastTick = 0, lastView = 0;
   if (millis() - lastTick > 1000) { lastTick = millis(); dirty = true; }
   if ((mqActive && !viewMap) || (navMq && nav.active && !aodActive && !shadeOpen) || (shadeOpen && shadeMq && !aodActive) || (pop.on && popMq && !aodActive && !shadeOpen)) dirty = true;   // chu chay: ve lai lien tuc
-  if (lyrOn && lyrAvail && !viewMap && !aodActive && !shadeOpen) {     // loi: cuon muot + chu sang dan (khoang 25 khung/giay)
+  // Loi: chi ve lai khung loi trong canvas roi day ra man hinh (khong ve lai ca man hinh) => cuon / chu sang dan muot
+  if (lyrOn && lyrAvail && lyrPool && lyrImg && !viewMap && !aodActive && !shadeOpen && !pop.on && !callOn && !recOpen && !spdOver && !sleepOn && !otaOn
+      && millis() >= flashUntil && millis() >= volFlashUntil) {
     static int lastCi = -2; static uint32_t lyNext = 0;
     int ci = lyCurIdx();
-    if (ci != lastCi) { lastCi = ci; dirty = true; fastUntil = millis() + LY_ANIM_MS + 60; }
-    else if (lyNeedFrame() && millis() >= lyNext) { lyNext = millis() + 40; dirty = true; if (fastUntil < millis() + 60) fastUntil = millis() + 60; }
+    bool want = ci != lastCi || lyNeedFrame();
+    if (want && millis() >= lyNext) {
+      lastCi = ci;
+      lyNext = millis() + (lyAnimating() ? 12 : 30);
+      lyBlit(0, 28);
+      gfx->flush();
+    }
   }
   if (millis() < flashUntil || flashUntil) { if (millis() >= flashUntil && flashUntil) { flashUntil = 0; dirty = true; } }
   if (volFlashUntil && millis() >= volFlashUntil) { volFlashUntil = 0; dirty = true; }
