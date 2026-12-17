@@ -34,7 +34,7 @@ App Android đi kèm: [gosu821/NaviMusic-APK](https://github.com/gosu821/NaviMus
 ### Nhạc
 - Ảnh bìa, tên bài, ca sĩ, bài tiếp theo, nút điều khiển.
 - Cử chỉ trên ảnh bìa: vuốt lên / xuống chỉnh âm lượng, chạm 2 lần dừng / phát, chạm 3 lần bật lời bài hát, vuốt ngang chuyển bài.
-- Lời bài hát 3 đến 6 dòng, tự co theo độ dài.
+- Lời bài hát trong khung cố định 5 hàng, cuộn mượt sang câu mới (không nháy cả màn hình), mờ dần ở mép trên dưới. Câu đang hát sáng dần từng chữ: theo thời gian từng chữ khi app gửi (NaviMusic Desktop 3.0.3 trở lên, nguồn có karaoke), không thì chạy đều từ đầu câu tới câu sau.
 - **Gần đây**: chip góc trên trái ảnh bìa mở bảng 4 bài (màn ngang: 3 bài luôn hiện ở cột phải). Chạm để phát, vuốt ngang để đổi lượt, chạm ra ngoài để đóng.
 
 ### Thông báo và cuộc gọi

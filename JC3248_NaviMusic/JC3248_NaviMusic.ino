@@ -39,6 +39,7 @@
     Trong AOD: cham don = anh/gif ke tiep, cham doi = ve giao dien chinh, chip XOAY (trai tren), chip GIO/ANH (phai tren).
   LYRICS (v8.12):
     000c LYR (write no-rsp) 0x40 [id] = xoa ; 0x41 [id][tong u16][1] = bat dau ; 0x42 [id][idx u16][phan][so phan][phan 0: t_ms u32 LE][UTF-8...] = 1 dong ;
+           0x44 [id][idx u16][dau][so chu] + moi chu (byte ket thuc u8, bat dau u16 ms tu dau dong, dai u16 ms) = thoi gian tung chu (v8.40) ;
                             0x43 [id][vi tri ms u32 LE][dang phat 0|1] = dong bo vi tri (ESP32 tu noi suy giua 2 lan dong bo)
     Chip "Lyrics" o goc tren phai anh bia (chi hien khi bai co loi co thoi gian); cham chip = bat/tat loi tren vung anh bia. Font co dau tieng Viet nhung trong ma nguon.
   POPUP/DO SANG: CFG QP1/QP0 = bat/tat popup thong bao ; QD<giay> ; QB<20..100> = do sang ; QT<mask> = 4 nut chinh cua bang (7 nut)
@@ -89,7 +90,7 @@
 #define NOTIF_UUID    "7a5c000b-6d1e-4f3a-9b52-0c3d8e1f2a10"
 #define LYR_UUID      "7a5c000c-6d1e-4f3a-9b52-0c3d8e1f2a10"
 #define OTA_UUID      "7a5c000d-6d1e-4f3a-9b52-0c3d8e1f2a10"
-#define FW_VERSION    "8.39"                 // GitHub Release + app doc so nay (CTRL FWV:<so>) de biet co ban moi
+#define FW_VERSION    "8.40"                 // GitHub Release + app doc so nay (CTRL FWV:<so>) de biet co ban moi
 // ===============================================================
 
 #include <Arduino.h>
@@ -786,9 +787,15 @@ volatile bool    lyrPlaying = false;
 volatile uint32_t coverGen = 0;                  // tang khi anh bia doi
 static uint8_t   lyrLn[200];
 static int       lyrLnLen = 0, lyrLnIdx = -1;
+// Thoi gian tung chu (v8.40, goi 0x44, chi khi nguon co): moi chu ket thuc o byte `end` cua dong, bat dau `st` ms sau dau dong, dai `dur` ms
+#define LYW_MAX 48
+struct LyW { uint8_t end; uint16_t st, dur; };
+static LyW      *lyrW = nullptr;                  // LYR_MAXL x LYW_MAX (PSRAM)
+static uint8_t   lyrWN[LYR_MAXL];
 
 static void lyrClear(uint8_t song) {
   lyrAvail = false; lyrN = 0; lyrGot = 0; lyrPoolUsed = 0; lyrSong = song; lyrLnIdx = -1; lyrGen = lyrGen + 1; dirty = true;
+  memset(lyrWN, 0, sizeof(lyrWN));
 }
 
 class LyrCB : public NimBLECharacteristicCallbacks {
@@ -824,6 +831,15 @@ class LyrCB : public NimBLECharacteristicCallbacks {
           if (lyrGot >= lyrN && lyrN > 0) { lyrAvail = true; lyrGen = lyrGen + 1; dirty = true; }
         }
         lyrLnIdx = -1;
+      }
+    } else if (d[0] == 0x44 && n >= 6 && lyrW) {          // thoi gian tung chu cua 1 dong
+      int idx = d[2] | (d[3] << 8), first = d[4], cnt = d[5];
+      if (idx >= lyrN || (size_t)(6 + cnt * 5) > n) return;
+      for (int k = 0; k < cnt && first + k < LYW_MAX; k++) {
+        const uint8_t *e = d + 6 + k * 5;
+        LyW &w = lyrW[idx * LYW_MAX + first + k];
+        w.end = e[0]; w.st = e[1] | (e[2] << 8); w.dur = e[3] | (e[4] << 8);
+        if (first + k + 1 > lyrWN[idx]) lyrWN[idx] = first + k + 1;
       }
     } else if (d[0] == 0x43 && n >= 7) {
       lyrPos = (uint32_t)d[2] | ((uint32_t)d[3] << 8) | ((uint32_t)d[4] << 16) | ((uint32_t)d[5] << 24);
@@ -2775,32 +2791,46 @@ static inline uint16_t lyMix(uint16_t fg, uint16_t bg, int a) {   // a = 0..3
 }
 
 #define LY_LH 22                                           // khoang cach hang (chu cao ~21 px)
-#define LY_MAXR 6                                          // khung CO GIAN: toi da 6 hang chu (cao nhat ~146 px)
-#define LY_MINR 3                                          // it nhat 3 hang (khung khong nhay qua nho)
-static int lyPH = LY_MINR * LY_LH + 14;                     // chieu cao khung hien tai (doi theo so hang that)
+#define LY_ROWS 5                                          // khung CO DINH 5 hang: khong nhay kich thuoc khi doi dong
+#define LY_GAP 6                                           // khoang cach giua 2 dong loi
+#define LY_NRMAX 4                                         // 1 dong loi toi da 4 hang
+#define LY_ANIM_MS 380                                     // thoi gian cuon muot sang dong moi
+static int lyPH = LY_ROWS * LY_LH + 14;                     // chieu cao khung
 uint16_t *lyrImg = nullptr;                                 // anh nen (bia toi di) + chu, toi da 320x320
 static int lyAW = 320, lyAH = 320;
 
-// Ve 1 hang chu [from,to) vao lyrImg, goc trai tren (x, y)
-static void lyDrawRow(bool bold, const char *s, int from, int to, int x, int y, uint16_t col) {
+static inline uint16_t lyBlend(uint16_t a, uint16_t b, int t) {   // t = 0..255: a -> b
+  if (t <= 0) return a;
+  if (t >= 255) return b;
+  int r = ((a >> 11) * (255 - t) + (b >> 11) * t) / 255;
+  int g = (((a >> 5) & 63) * (255 - t) + ((b >> 5) & 63) * t) / 255;
+  int bl = ((a & 31) * (255 - t) + (b & 31) * t) / 255;
+  return (uint16_t)((r << 11) | (g << 5) | bl);
+}
+
+// Ve 1 hang chu [from,to) vao lyrImg, goc trai tren (x, y). lit != null: mau tung ky tu = col -> colLit theo lit[gi] (0..255);
+// gi dem moi ky tu cua ca dong (tang dan qua cac hang)
+static void lyDrawRow(bool bold, const char *s, int from, int to, int x, int y, uint16_t col, uint16_t colLit, const uint8_t *lit, int &gi) {
   int i = from, pen = x;
   while (i < to) {
     uint32_t cp = lyDec(s, to, i);
-    int gi = lyFind(bold, cp);
-    if (gi < 0) continue;
-    LyGlyph g = LYG(bold, gi);
+    uint16_t c = lit ? lyBlend(col, colLit, gi < 200 ? lit[gi] : 0) : col;
+    gi++;
+    int gIx = lyFind(bold, cp);
+    if (gIx < 0) continue;
+    LyGlyph g = LYG(bold, gIx);
     if (g.w && g.h) {
       int gx = pen + g.bx, gy = y + LYF_ASC - g.by;
       const uint8_t *dp = (bold ? LYB_D : LYF_D) + g.off;
       for (int r = 0; r < g.h; r++) {
         int py = gy + r;
-        if (py < 0 || py >= lyPH) continue;
-        for (int c = 0; c < g.w; c++) {
-          int px = gx + c;
+        if (py < 1 || py >= lyPH) continue;
+        for (int cc = 0; cc < g.w; cc++) {
+          int px = gx + cc;
           if (px < 0 || px >= lyAW) continue;
-          int k = r * g.w + c;
+          int k = r * g.w + cc;
           int a = (dp[k >> 2] >> ((k & 3) * 2)) & 3;
-          if (a) { uint16_t &dst = lyrImg[py * lyAW + px]; dst = lyMix(col, dst, a); }
+          if (a) { uint16_t &dst = lyrImg[py * lyAW + px]; dst = lyMix(c, dst, a); }
         }
       }
     }
@@ -2808,9 +2838,11 @@ static void lyDrawRow(bool bold, const char *s, int from, int to, int x, int y, 
   }
 }
 
+static uint32_t lyNow() { return lyrPlaying ? lyrPos + (millis() - lyrPosAt) : lyrPos; }
+
 static int lyCurIdx() {
   if (lyrN <= 0 || !lyrAvail) return -1;
-  uint32_t pos = lyrPlaying ? lyrPos + (millis() - lyrPosAt) : lyrPos;
+  uint32_t pos = lyNow();
   int ci = -1;
   for (int i = 0; i < lyrN; i++) { if (lyrOff[i] == LYR_NONE) continue; if (lyrT[i] <= pos) ci = i; else break; }
   return ci;
@@ -2823,52 +2855,90 @@ static void lyLineRows(bool bold, int i, int maxW, int *rs, int *re, int maxR, c
   n = lyWrap(bold, buf, maxW, rs, re, maxR);
 }
 
-// Dung khung loi CO GIAN (day vung anh bia, 3~6 hang chu, khong cat giua cau), nen = bia toi 25%. Luu cache theo khoa de khong ve lai khi khong doi
-static int lyKeyDrawn = -2;
-static uint32_t lyKey2 = 0;
-
-// 1 dong loi tron ven (khong cat giua cau): true neu vua toi da maxR hang
-static bool lyLineFull(bool bold, int i, int maxW, int *rs, int *re, int maxR, char *buf, int &n) {
-  lyLineRows(bold, i, maxW, rs, re, maxR, buf, n);
-  return n > 0 && re[n - 1] == (int)strlen(buf);
-}
-
-static void lyCompose(int ci) {
+// Bo cuc: moi dong loi (chu dam, cung 1 font => khong nhay chu khi doi dong) co so hang lyNR va vi tri lyTop (px, tu dau bai)
+static uint8_t lyNR[LYR_MAXL];
+static int32_t lyTop[LYR_MAXL + 1];
+static uint32_t lyLayKey = 0xFFFFFFFFu;
+static int lyMaxW = 292;
+static void lyLayout(uint32_t key) {
+  if (key == lyLayKey) return;
+  lyLayKey = key;
   lyAW = land ? 288 : SW; lyAH = land ? 288 : 320;
   if (lyAW > 320) lyAW = 320;
-  const int maxW = lyAW - 28;
-  // Bo cuc CO GIAN (khong bao gio cat giua cau):
-  //  - dong dang hat (dam): hien DU, toi da 4 hang
-  //  - 1 dong sau (neu vua tron ven), roi dong truoc (neu vua tron ven), roi them dong sau nua neu con cho
-  //  - tong toi da LY_MAXR hang; khung cao theo so hang that (toi thieu LY_MINR)
-  char cbuf[200], pbuf[200], nbuf[3][200];
-  int crs[4], cre[4], cRows = 0, prs[3], pre_[3], pRows = 0;
-  int nrs[3][3], nre[3][3], nRows[3] = {0, 0, 0}, nCnt = 0;
-  if (ci >= 0) lyLineRows(true, ci, maxW, crs, cre, 4, cbuf, cRows);
-  int left = LY_MAXR - cRows;
-  int ni = ci + 1;
-  auto takeNext = [&]() -> bool {                // lay dong sau ke tiep neu vua tron ven
-    while (ni < lyrN && nCnt < 3) {
-      int i = ni++;
-      if (lyrOff[i] == LYR_NONE) continue;
-      int n = 0;
-      if (!lyLineFull(false, i, maxW, nrs[nCnt], nre[nCnt], 3, nbuf[nCnt], n)) { ni = lyrN; return false; }   // dong qua dai: dung
-      if (n > left) { ni = lyrN; return false; }
-      nRows[nCnt++] = n; left -= n;
-      return true;
-    }
-    return false;
-  };
-  takeNext();
-  if (ci > 0) {
-    int n = 0;
-    if (lyLineFull(false, ci - 1, maxW, prs, pre_, 3, pbuf, n) && n <= left) { pRows = n; left -= n; }
-  }
-  while (left > 0 && takeNext()) {}
-  int total = pRows + cRows;
-  for (int k = 0; k < nCnt; k++) total += nRows[k];
-  lyPH = (total < LY_MINR ? LY_MINR : total) * LY_LH + 14;
+  lyMaxW = lyAW - 28;
+  lyPH = LY_ROWS * LY_LH + 14;
   if (lyPH > lyAH) lyPH = lyAH;
+  char buf[200]; int rs[LY_NRMAX], re[LY_NRMAX], n;
+  int32_t y = 0;
+  for (int i = 0; i < lyrN; i++) {
+    lyTop[i] = y;
+    lyLineRows(true, i, lyMaxW, rs, re, LY_NRMAX, buf, n);
+    lyNR[i] = (uint8_t)n;
+    if (n > 0) y += n * LY_LH + LY_GAP;
+  }
+  lyTop[lyrN] = y;
+}
+
+// Do sang tung ky tu (0..255) cua dong dang hat: theo thoi gian tung chu neu co, khong thi chay deu tu dau dong toi dong sau
+static int lyLit(int ci, const char *buf, uint8_t *lit) {
+  int len = (int)strlen(buf), G = 0;
+  { int i = 0; while (i < len) { lyDec(buf, len, i); G++; } }
+  if (G > 200) G = 200;
+  int32_t t = (int32_t)(lyNow() - lyrT[ci]);
+  int wn = lyrW ? lyrWN[ci] : 0;
+  if (wn > 0) {
+    int i = 0, g = 0;
+    int32_t lastEnd = 0;
+    for (int k = 0; k < wn && g < G; k++) {
+      const LyW &w = lyrW[ci * LYW_MAX + k];
+      int end = w.end > len ? len : w.end;
+      int m = 0; { int j = i; while (j < end) { lyDec(buf, end, j); m++; } }
+      int32_t dur = w.dur ? w.dur : 1;
+      for (int j = 0; j < m && g < G; j++) {
+        int v;
+        if (t <= (int32_t)w.st) v = 0;
+        else if (t >= (int32_t)w.st + dur) v = 255;
+        else { int32_t f = (t - (int32_t)w.st) * 255 * m / dur - j * 255; v = f < 0 ? 0 : f > 255 ? 255 : (int)f; }
+        lit[g++] = (uint8_t)v;
+      }
+      while (i < end) lyDec(buf, end, i);
+      lastEnd = (int32_t)w.st + dur;
+    }
+    while (g < G) lit[g++] = t >= lastEnd ? 255 : 0;
+    return G;
+  }
+  // chi co thoi gian dong: chay deu, xong truoc dong sau mot chut
+  int32_t span = 4000;
+  for (int j = ci + 1; j < lyrN; j++) if (lyrOff[j] != LYR_NONE) { span = (int32_t)(lyrT[j] - lyrT[ci]); break; }
+  int32_t cap = G * 280 + 900;
+  if (span > cap) span = cap;
+  span = span * 9 / 10;
+  if (span < 300) span = 300;
+  for (int g = 0; g < G; g++) {
+    int64_t f = (int64_t)t * 255 * G / span - g * 255;
+    lit[g] = (uint8_t)(f < 0 ? 0 : f > 255 ? 255 : f);
+  }
+  return G;
+}
+
+// Cuon muot: vi tri cuon dang hien (px) chay toi dich khi doi dong
+static int32_t lyScrollFrom = 0, lyScrollTo = 0, lyScrollNow = 0;
+static uint32_t lyScrollAt = 0;
+static bool lyScrollInit = false;
+static bool lyAnimating() { return lyScrollInit && millis() - lyScrollAt < LY_ANIM_MS + 20; }
+
+static void lyCompose(int ci) {
+  // dich: dong dang hat nam o khoang 40% chieu cao khung
+  int32_t anchor = lyPH * 2 / 5;
+  int32_t tgt = ci >= 0 ? lyTop[ci] + (lyNR[ci] * LY_LH) / 2 - anchor : -anchor;
+  if (!lyScrollInit) { lyScrollFrom = lyScrollTo = lyScrollNow = tgt; lyScrollInit = true; lyScrollAt = millis() - LY_ANIM_MS - 100; }
+  if (tgt != lyScrollTo) { lyScrollFrom = lyScrollNow; lyScrollTo = tgt; lyScrollAt = millis(); }
+  uint32_t el = millis() - lyScrollAt;
+  if (el >= LY_ANIM_MS) lyScrollNow = lyScrollTo;
+  else {
+    float u = (float)el / LY_ANIM_MS, e = 1.0f - (1.0f - u) * (1.0f - u) * (1.0f - u);   // ease-out cubic
+    lyScrollNow = lyScrollFrom + (int32_t)((lyScrollTo - lyScrollFrom) * e);
+  }
 
   int py0 = lyAH - lyPH;                          // nen: phan anh bia phia sau, toi di 75%
   for (int y = 0; y < lyPH; y++) {
@@ -2884,20 +2954,45 @@ static void lyCompose(int ci) {
   }
   for (int x = 0; x < lyAW; x++) lyrImg[x] = 0x2104;       // vach mo o dinh khung
 
-  int y = (lyPH - total * LY_LH) / 2;
-  for (int r = 0; r < pRows; r++) { lyDrawRow(false, pbuf, prs[r], pre_[r], 14, y, 0x7BCF); y += LY_LH; }
-  for (int r = 0; r < cRows; r++) { lyDrawRow(true, cbuf, crs[r], cre[r], 14, y, 0xFFFF); y += LY_LH; }
-  for (int k = 0; k < nCnt; k++)
-    for (int r = 0; r < nRows[k]; r++) { lyDrawRow(false, nbuf[k], nrs[k][r], nre[k][r], 14, y, k == 0 ? 0xAD75 : 0x7BCF); y += LY_LH; }
+  const int pad = 7, fade = 26;
+  char buf[200]; int rs[LY_NRMAX], re[LY_NRMAX], n;
+  static uint8_t lit[200];
+  for (int i = 0; i < lyrN; i++) {
+    if (!lyNR[i]) continue;
+    int32_t top = lyTop[i] - lyScrollNow + pad;
+    if (top + lyNR[i] * LY_LH < 0) continue;
+    if (top > lyPH) break;
+    lyLineRows(true, i, lyMaxW, rs, re, LY_NRMAX, buf, n);
+    bool cur = (i == ci);
+    uint16_t col = cur ? 0x9CF3 : (i < ci ? 0x6B4D : 0x8410);   // dang hat (phan chua toi): xam sang; da qua: xam toi; sap toi: xam
+    const uint8_t *lp = nullptr;
+    if (cur) { lyLit(i, buf, lit); lp = lit; }
+    int gi = 0;
+    for (int r = 0; r < n; r++) {
+      int y = top + r * LY_LH;
+      int mid = y + LY_LH / 2, d = mid < lyPH - mid ? mid : lyPH - mid;   // mo dan o mep tren / duoi
+      int f = d >= fade ? 255 : d <= 0 ? 0 : d * 255 / fade;
+      uint16_t c = lyBlend(0x0841, col, f), cl = lyBlend(0x0841, 0xFFFF, f);
+      lyDrawRow(true, buf, rs[r], re[r], 14, y, c, cl, lp, gi);
+    }
+  }
 }
 
-// Ve khung loi o DAY vung anh bia (x0,y0 = goc vung bia). Cache: chi dung lai khi dong/bia/huong/loi doi.
+// Ve khung loi o DAY vung anh bia (x0,y0 = goc vung bia), moi khung hinh (cuon + chu sang dan)
 static void lyBlit(int x0, int y0) {
   if (!lyrImg || !lyrPool) return;
-  int ci = lyCurIdx();
-  uint32_t k2 = (coverGen * 31u) ^ (lyrGen * 131u) ^ (land ? 0x5A5Au : 0) ^ (haveCover ? 0x1234u : 0) ^ ((uint32_t)SW << 16);
-  if (ci != lyKeyDrawn || k2 != lyKey2) { lyCompose(ci); lyKeyDrawn = ci; lyKey2 = k2; }
+  uint32_t k2 = (lyrGen * 131u) ^ (land ? 0x5A5Au : 0) ^ ((uint32_t)SW << 16);
+  if (k2 != lyLayKey) lyScrollInit = false;
+  lyLayout(k2);
+  lyCompose(lyCurIdx());
   gfx->draw16bitRGBBitmap(x0, y0 + lyAH - lyPH, lyrImg, lyAW, lyPH);
+}
+
+// Can ve lai loi (dang cuon, hoac dong dang hat dang sang dan)
+static bool lyNeedFrame() {
+  if (lyAnimating()) return true;
+  if (!lyrPlaying) return false;
+  return lyCurIdx() >= 0;
 }
 
 static void lyChipRect(int &x, int &y, int &w, int &h) {
@@ -3831,6 +3926,7 @@ void setup() {
   iconPx = (uint16_t *)ps_malloc((size_t)NICON_SLOTS * 2048);
   lyrPool = (uint8_t *)ps_malloc(LYR_POOL);
   lyrImg = (uint16_t *)ps_malloc((size_t)320 * 320 * 2);
+  lyrW = (LyW *)ps_malloc((size_t)LYR_MAXL * LYW_MAX * sizeof(LyW));
   if (!lyrPool || !lyrImg) Serial.println("CANH BAO: khong cap phat duoc PSRAM cho Lyrics");
   if (iconPx) memset(iconPx, 0, (size_t)NICON_SLOTS * 2048);
   { const uint32_t tryKb[4] = {5120, 4096, 3072, 2048};
@@ -4031,7 +4127,12 @@ void loop() {
   static uint32_t lastRender = 0, lastTick = 0, lastView = 0;
   if (millis() - lastTick > 1000) { lastTick = millis(); dirty = true; }
   if ((mqActive && !viewMap) || (navMq && nav.active && !aodActive && !shadeOpen) || (shadeOpen && shadeMq && !aodActive) || (pop.on && popMq && !aodActive && !shadeOpen)) dirty = true;   // chu chay: ve lai lien tuc
-  if (lyrOn && lyrAvail && !viewMap && !aodActive) { static int lastCi = -2; int ci = lyCurIdx(); if (ci != lastCi) { lastCi = ci; dirty = true; } }   // doi dong loi => ve lai
+  if (lyrOn && lyrAvail && !viewMap && !aodActive && !shadeOpen) {     // loi: cuon muot + chu sang dan (khoang 25 khung/giay)
+    static int lastCi = -2; static uint32_t lyNext = 0;
+    int ci = lyCurIdx();
+    if (ci != lastCi) { lastCi = ci; dirty = true; fastUntil = millis() + LY_ANIM_MS + 60; }
+    else if (lyNeedFrame() && millis() >= lyNext) { lyNext = millis() + 40; dirty = true; if (fastUntil < millis() + 60) fastUntil = millis() + 60; }
+  }
   if (millis() < flashUntil || flashUntil) { if (millis() >= flashUntil && flashUntil) { flashUntil = 0; dirty = true; } }
   if (volFlashUntil && millis() >= volFlashUntil) { volFlashUntil = 0; dirty = true; }
   if (shAnimDir) {                                   // muc thong bao truot ra (3 px/ms) roi xoa
