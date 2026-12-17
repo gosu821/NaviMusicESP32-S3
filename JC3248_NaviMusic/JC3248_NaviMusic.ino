@@ -90,7 +90,7 @@
 #define NOTIF_UUID    "7a5c000b-6d1e-4f3a-9b52-0c3d8e1f2a10"
 #define LYR_UUID      "7a5c000c-6d1e-4f3a-9b52-0c3d8e1f2a10"
 #define OTA_UUID      "7a5c000d-6d1e-4f3a-9b52-0c3d8e1f2a10"
-#define FW_VERSION    "8.41"                 // GitHub Release + app doc so nay (CTRL FWV:<so>) de biet co ban moi
+#define FW_VERSION    "8.42"                 // GitHub Release + app doc so nay (CTRL FWV:<so>) de biet co ban moi
 // ===============================================================
 
 #include <Arduino.h>
@@ -2966,7 +2966,6 @@ static void lyCompose(int ci) {
 
   const int pad = 7, fade = 26;
   char buf[200]; int rs[LY_NRMAX], re[LY_NRMAX], n;
-  static uint8_t lit[200];
   for (int i = 0; i < lyrN; i++) {
     if (!lyNR[i]) continue;
     int32_t top = lyTop[i] - lyScrollNow + pad;
@@ -2974,9 +2973,8 @@ static void lyCompose(int ci) {
     if (top > lyPH) break;
     lyLineRows(true, i, lyMaxW, rs, re, LY_NRMAX, buf, n);
     bool cur = (i == ci);
-    uint16_t col = cur ? 0x9CF3 : (i < ci ? 0x6B4D : 0x8410);   // dang hat (phan chua toi): xam sang; da qua: xam toi; sap toi: xam
-    const uint8_t *lp = nullptr;
-    if (cur) { lyLit(i, buf, lit); lp = lit; }
+    uint16_t col = cur ? 0xFFFF : (i < ci ? 0x6B4D : 0x8410);   // dang hat: trang ca cau; da qua: xam toi; sap toi: xam
+    const uint8_t *lp = nullptr;                                  // (v8.42: bo sang dan tung chu, hien tung cau)
     int gi = 0;
     for (int r = 0; r < n; r++) {
       int y = top + r * LY_LH;
@@ -3000,9 +2998,7 @@ static void lyBlit(int x0, int y0) {
 
 // Can ve lai loi (dang cuon, hoac dong dang hat dang sang dan)
 static bool lyNeedFrame() {
-  if (lyAnimating()) return true;
-  if (!lyrPlaying) return false;
-  return lyCurIdx() >= 0;
+  return lyAnimating();                                           // chi ve lai khi dang cuon sang cau moi
 }
 
 static void lyChipRect(int &x, int &y, int &w, int &h) {
