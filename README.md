@@ -79,5 +79,5 @@ App Android đi kèm: [gosu821/NaviMusic-APK](https://github.com/gosu821/NaviMus
 Mục này tự cập nhật theo commit phát hành mới nhất (dạng `vX.Y: mô tả`, workflow `.github/workflows/readme.yml`).
 
 <!-- CHANGELOG:START -->
-- **v8.39** (2026-12-16): sua lenh CTRL lien tiep bi de mat (app khong nhan phien ban ESP32)
+- **v8.40** (2026-12-17): lời bài hát cuộn mượt, khung cố định, câu đang hát sáng dần từng chữ (nhận thời gian từng chữ 0x44)
 <!-- CHANGELOG:END -->
