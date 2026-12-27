@@ -79,5 +79,5 @@ App Android đi kèm: [gosu821/NaviMusic-APK](https://github.com/gosu821/NaviMus
 Mục này tự cập nhật theo commit phát hành mới nhất (dạng `vX.Y: mô tả`, workflow `.github/workflows/readme.yml`).
 
 <!-- CHANGELOG:START -->
-- **v8.42** (2026-12-18): lời hiện từng câu (bỏ sáng dần từng chữ), chỉ vẽ lại khi cuộn sang câu mới
+- **v8.44** (2026-12-27): sửa lời bài hát bị vẽ lên đầu màn hình (panel QSPI bỏ qua lệnh chọn hàng)
 <!-- CHANGELOG:END -->
