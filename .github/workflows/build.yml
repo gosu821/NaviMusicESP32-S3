@@ -2,7 +2,7 @@ name: Build firmware.bin
 on:
   workflow_dispatch:
   push:
-    paths-ignore: ['README.md', 'CLAUDE.md', 'docs/**']   # chỉ sửa tài liệu => không build
+    paths-ignore: ['README.md', 'CLAUDE.md', 'AGENTS.md', 'RULES.md', '.claude/**', '.commandcode/**', 'docs/**']   # chỉ sửa tài liệu => không build
 permissions:
   contents: write          # tạo GitHub Release cho cập nhật từ xa
 jobs:

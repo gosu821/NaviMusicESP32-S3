@@ -1,16 +1,18 @@
-# ALWAYS-ON CONTEXT & AUTO-COMPACT RULE
+# Riêng cho Command Code (DeepSeek)
 
-Mỗi khi nhận được tin nhắn từ người dùng, bạn **bắt buộc** kiểm tra ngầm trạng thái hội thoại hiện tại trước và sau khi xử lý yêu cầu:
+Bước đầu tiên mỗi phiên: đọc `RULES.md` (luật chung và cách HANDOFF) rồi làm theo.
 
-1. **Tự động nhận diện ngưỡng nén (Trigger):**
-   - Đã hoàn thành xong 1 task/tính năng/bug hoàn chỉnh.
-   - Hoặc hội thoại đã đạt **15 lượt trao đổi** / **20 lần gọi tool**.
-   - Hoặc ngữ cảnh bắt đầu dài, có dấu hiệu lặp lại.
+Tự làm lần lượt: lập kế hoạch, tìm code, sửa, build, rà `git diff`.
 
-2. **Hành động tự động (Không cần người dùng gọi lệnh):**
-   - Ngay khi chạm ngưỡng trên, trước khi kết thúc câu trả lời, bạn **phải tự động gọi tool ghi đè file `.commandcode/HANDOFF.md`** (tóm tắt siêu gọn dưới 50 dòng: *Mục tiêu*, *Đã làm*, *Lưu ý kỹ thuật*, *Việc tiếp theo*).
-   - Cuối câu trả lời, hiển thị đúng 1 dòng báo hiệu:
-     > ⚡ **[Auto-Handoff]:** Đã tự động lưu tiến độ vào `.commandcode/HANDOFF.md`. Gõ `/compact` để làm sạch context.
+## Always-on context và auto-compact
 
-3. **Tự động nạp lại sau khi `/compact`:**
-   - Ngay sau khi người dùng chạy `/compact` (hoặc `/clear`) và nhắn tin tiếp theo, hành động **đầu tiên** của bạn là tự động đọc file `.commandcode/HANDOFF.md` để tiếp tục công việc liền mạch.
+Mỗi khi nhận tin nhắn, kiểm tra ngầm trạng thái hội thoại trước và sau khi xử lý.
+
+**Ngưỡng (chạm một là đủ):** xong 1 task, tính năng hoặc bug; 15 lượt trao đổi hoặc 20 lần gọi tool; ngữ cảnh dài, có dấu hiệu lặp lại.
+
+**Khi chạm ngưỡng, trước khi kết thúc câu trả lời:**
+1. Ghi và push `.commandcode/HANDOFF.md` theo `RULES.md`.
+2. Cuối câu trả lời, hiện đúng 1 dòng:
+   > [Auto-Handoff]: Đã tự động lưu tiến độ vào `.commandcode/HANDOFF.md`. Gõ `/compact` để làm sạch context.
+
+**Sau `/compact` hoặc `/clear`:** ở tin nhắn tiếp theo, việc đầu tiên là đọc lại `.commandcode/HANDOFF.md`.
