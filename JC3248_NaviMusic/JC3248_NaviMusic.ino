@@ -90,7 +90,7 @@
 #define NOTIF_UUID    "7a5c000b-6d1e-4f3a-9b52-0c3d8e1f2a10"
 #define LYR_UUID      "7a5c000c-6d1e-4f3a-9b52-0c3d8e1f2a10"
 #define OTA_UUID      "7a5c000d-6d1e-4f3a-9b52-0c3d8e1f2a10"
-#define FW_VERSION    "8.43"                 // GitHub Release + app doc so nay (CTRL FWV:<so>) de biet co ban moi
+#define FW_VERSION    "8.44"                 // GitHub Release + app doc so nay (CTRL FWV:<so>) de biet co ban moi
 // ===============================================================
 
 #include <Arduino.h>
@@ -3068,7 +3068,6 @@ static void lyCompose(int ci) {
 
 // Ve khung loi vao canvas (x0,y0 = goc vung anh bia); luu vung vua ve de day rieng ra panel
 static int lyRectX = 0, lyRectY = 0, lyRectW = 0, lyRectH = 0;
-static uint16_t *lyOut = nullptr;                            // dem tam khi xoay ngang (gop vung loi thanh mang lien)
 static void lyBlit(int x0, int y0) {
   if (!lyrImg || !lyrPool) return;
   uint32_t k2 = (lyrGen * 131u) ^ (land ? 0x5A5Au : 0) ^ ((uint32_t)SW << 16);
@@ -3079,27 +3078,19 @@ static void lyBlit(int x0, int y0) {
   gfx->draw16bitRGBBitmap(lyRectX, lyRectY, lyrImg, lyRectW, lyRectH);
 }
 
-// Day rieng vung loi tu canvas ra panel (khong flush ca man hinh 320x480) => cuon muot, khong giat
+// Day phan canvas chua vung loi ra panel. AXS15231B chay QSPI bo qua lenh chon hang (RASET), luon ghi tu hang 0
+// => gui cac hang tron chieu rong tu dau man hinh den day vung loi (khong day rieng duoc 1 khung o giua)
 static void lyPartialFlush() {
   if (!lyRectW || !lyRectH) return;
   uint16_t *fb = gfx->getFramebuffer();
   if (!fb) { gfx->flush(); return; }
-  const int PW = NAT_W, PH = NAT_H;
-  int px, py, pw, ph;
-  uint16_t *src;
-  if ((rot == 0 || rot == 2) && lyRectX == 0 && lyRectW == PW) {          // doc: vung loi la cac hang lien tiep
-    py = (rot == 0) ? lyRectY : PH - lyRectY - lyRectH;
-    px = 0; pw = PW; ph = lyRectH;
-    src = fb + (size_t)py * PW;
-  } else if ((rot == 1 || rot == 3) && lyOut) {                           // ngang: vung loi la cot doc => gop thanh mang lien
-    px = (rot == 1) ? (PW - lyRectY - lyRectH) : lyRectY;
-    py = (rot == 1) ? lyRectX : (PH - lyRectW - lyRectX);
-    pw = lyRectH; ph = lyRectW;
-    for (int y = 0; y < ph; y++) memcpy(lyOut + (size_t)y * pw, fb + (size_t)(py + y) * PW + px, (size_t)pw * 2);
-    src = lyOut;
-  } else { gfx->flush(); return; }
-  if (px < 0 || py < 0 || px + pw > PW || py + ph > PH) { gfx->flush(); return; }
-  panel->draw16bitRGBBitmap(px, py, src, pw, ph);
+  int last;                                                   // hang cuoi + 1 (toa do panel doc) ma vung loi cham toi
+  if (rot == 0) last = lyRectY + lyRectH;
+  else if (rot == 2) last = NAT_H - lyRectY;
+  else if (rot == 1) last = lyRectX + lyRectW;
+  else last = NAT_H - lyRectX;
+  if (last <= 0 || last > NAT_H) { gfx->flush(); return; }
+  panel->draw16bitRGBBitmap(0, 0, fb, NAT_W, last);
 }
 
 static void lyChipRect(int &x, int &y, int &w, int &h) {
@@ -4035,7 +4026,6 @@ void setup() {
   lyrImg = (uint16_t *)ps_malloc((size_t)320 * 320 * 2);
   lyrW = (LyW *)ps_malloc((size_t)LYR_MAXL * LYW_MAX * sizeof(LyW));
   lyBg = (uint16_t *)ps_malloc((size_t)320 * (LY_ROWS * LY_LH + 14) * 2);
-  lyOut = (uint16_t *)ps_malloc((size_t)320 * (LY_ROWS * LY_LH + 14) * 2);   // xoay ngang: gop vung loi thanh mang lien de day rieng
   if (!lyrPool || !lyrImg) Serial.println("CANH BAO: khong cap phat duoc PSRAM cho Lyrics");
   if (iconPx) memset(iconPx, 0, (size_t)NICON_SLOTS * 2048);
   { const uint32_t tryKb[4] = {5120, 4096, 3072, 2048};
