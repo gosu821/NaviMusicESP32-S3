@@ -1,17 +1,23 @@
 @RULES.md
 
-# Phần riêng cho Claude Code: quy trình subagent
+# Phần riêng cho Claude Code: chia việc theo độ khó
 
-Dùng khi làm tính năng mới, refactor, sửa lỗi phức tạp, hoặc khi người dùng gọi `/pipeline`. Việc nhỏ (hỏi đáp, sửa vài dòng) làm trực tiếp.
+Chọn tầng nhỏ nhất làm được việc. Mức suy nghĩ chỉ dùng `low`, `medium`, `high`; không dùng `max` hay `ultrathink`.
 
-| Bước | Subagent | Model | Việc | Xong khi |
-| :-- | :-- | :-- | :-- | :-- |
-| 1 | `planner` | opus | Lập kế hoạch, chỉ đọc | Kế hoạch nêu rõ file cần sửa và cách kiểm tra |
-| 2 | `searcher` | haiku | Tìm file, hàm, biến | Mỗi mục trong kế hoạch có file và dòng |
-| 3 | `editor` | sonnet | Sửa code | Mọi bước trong kế hoạch đã sửa |
-| 4 | `tester` | haiku | Build, test | Build qua; lỗi thì trả log cho `editor` rồi chạy lại |
-| 5 | `reviewer` | opus | Rà `git diff`, lỗi biên, bảo mật | Không còn lỗi phải sửa |
+| Tầng | Phạm vi | Luồng |
+| :-- | :-- | :-- |
+| 1 (nhẹ) | 1-2 file: typo, đổi tên, config, UI nhỏ, lỗi đã rõ dòng | Làm trực tiếp, hoặc `editor` (low) rồi `tester` |
+| 2 (vừa) | 3-5 file: tính năng chuẩn, refactor cục bộ | `searcher`, `editor` (medium), `tester` |
+| 3 (nặng) | Trên 5 file, kiến trúc, đa luồng BLE/loop, hiển thị QSPI, OTA, bảo mật, hoặc `/pipeline` | `searcher`, `planner`, `editor`, `tester`, `reviewer` |
 
-Chạy tuần tự. Agent chính giữ việc commit, push, HANDOFF và báo cáo. Cùng một lỗi build sửa 3 lần không qua thì dừng và hỏi người dùng.
+Hỏi đáp thì trả lời thẳng, không gọi subagent.
 
-Định nghĩa từng subagent: `.claude/agents/`. Nếu môi trường không nạp được chúng, dùng subagent chung với đúng model trong bảng và nội dung file tương ứng.
+## Gọi subagent sao cho ít token
+- Chỉ gửi 4 mục: `Thinking` (low/medium/high), `Goal` (1-2 câu), `Targets` (file:dòng), `Constraints`. Không chép lịch sử chat.
+- Nếu Agent tool có tham số `effort`, đặt nó bằng `Thinking`. Không có thì mức trong file subagent được dùng.
+- Kế hoạch trên 25 dòng: agent chính lưu vào `.claude/tmp/plan.md` và chỉ truyền đường dẫn.
+
+## Điểm dừng
+`tester` báo lỗi thì trả log cho `editor`, tối đa 2 vòng. Vẫn lỗi thì dừng và báo người dùng.
+
+Agent chính giữ việc commit, push, HANDOFF và báo cáo. Định nghĩa subagent: `.claude/agents/`; môi trường không nạp được thì dùng subagent chung với model và nội dung tương ứng.

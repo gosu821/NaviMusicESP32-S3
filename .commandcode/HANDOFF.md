@@ -1,12 +1,12 @@
 # HANDOFF
-Cập nhật: 2026-12-27 bởi Claude
+Cập nhật: 2026-12-29 14:45 bởi Claude
 Nhánh: main   Commit: 53ab268 (v8.44)
 ## Mục tiêu
 Lời bài hát cuộn mượt trên JC3248W535EN, nằm đúng khung ở cả 4 hướng xoay.
 ## Đã làm
 - v8.43 (Command Code): cuộn kiểu lò xo, đẩy riêng vùng lời.
 - v8.44 (Claude): sửa v8.43 vẽ lời lên đầu màn hình (QSPI bỏ qua RASET). Đã gộp main và phát hành Release v8.44.
-- Tách luật: RULES.md (chung), AGENTS.md (DeepSeek, có auto-compact), CLAUDE.md (pipeline subagent). HANDOFF qua git.
+- Tách luật: RULES.md (chung), AGENTS.md (DeepSeek, có auto-compact), CLAUDE.md (chia việc 3 tầng theo độ khó, subagent có mức effort). HANDOFF qua git.
 ## Đã kiểm tra / chưa kiểm tra
 - Đã: CI build v8.44 qua; test giả lập tấm nền đúng 4 hướng.
 - Chưa: chạy trên máy thật.
