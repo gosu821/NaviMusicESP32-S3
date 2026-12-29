@@ -6,6 +6,19 @@
 - Suy nghĩ kỹ, trả lời ngắn, tiếng Việt. Vào thẳng việc, không emoji, không em-dash.
 - API, phiên bản, flag, commit SHA, tên gói: kiểm chứng bằng code hoặc tài liệu rồi mới khẳng định.
 
+## Bản đồ file `.ino` (grep tên hàm, đừng đọc trọn file)
+| Mảng | Neo để grep |
+| :-- | :-- |
+| BLE nhận dữ liệu | `class .*CB`, `bleInit`, `sendCmd` |
+| OTA | `OtaCB`, `otaPoll` |
+| Lời bài hát | `LyrCB`, `lyLayout`, `lyCompose`, `lyPartialFlush` |
+| Cảm ứng, bố cục | `touchTask`, `handleTouch`, `placeButtons` |
+| Vẽ UI chung, thông báo | `drawBtn`, `drawShade`, `drawPopup`, `finishFrame` |
+| Màn nhạc, bản đồ, HUD | `renderMusic`, `renderMap`, `drawHud` |
+| AOD, desktop | `aodTick`, `deskOverlay` |
+| Pin, ngủ | `batTick`, `enterSleep` |
+| Khởi động, vòng lặp | `setup`, `loop`, `render` |
+
 ## README và phát hành
 - Thêm hoặc đổi tính năng: cập nhật mục "Tính năng" trong README.md cùng commit đó (đúng repo: app hay firmware).
 - Commit phát hành: `vX.Y: mô tả ngắn`, tăng `FW_VERSION`. Khối giữa `<!-- CHANGELOG:START -->` và `<!-- CHANGELOG:END -->` do workflow `readme.yml` ghi.
