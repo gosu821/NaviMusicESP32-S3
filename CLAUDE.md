@@ -4,11 +4,13 @@
 
 Chọn tầng nhỏ nhất làm được việc. Mức suy nghĩ chỉ dùng `low`, `medium`, `high`; không dùng `max` hay `ultrathink`.
 
+Firmware gần như nằm trọn trong một file `.ino`, nên chia tầng theo rủi ro, không theo số file.
+
 | Tầng | Phạm vi | Luồng |
 | :-- | :-- | :-- |
-| 1 (nhẹ) | 1-2 file: typo, đổi tên, config, UI nhỏ, lỗi đã rõ dòng | Làm trực tiếp, hoặc `editor` (low) rồi `tester` |
-| 2 (vừa) | 3-5 file: tính năng chuẩn, refactor cục bộ | `searcher`, `editor` (medium), `tester` |
-| 3 (nặng) | Trên 5 file, kiến trúc, đa luồng BLE/loop, hiển thị QSPI, OTA, bảo mật, hoặc `/pipeline` | `searcher`, `planner`, `editor`, `tester`, `reviewer` |
+| 1 (nhẹ) | Sửa một chỗ: chữ, hằng số, config, màu hoặc vị trí UI, lỗi đã rõ dòng | Làm trực tiếp |
+| 2 (vừa) | Một tính năng hoặc lỗi gọn trong một mảng, chưa rõ chỗ sửa | `searcher`, `editor` (medium), `tester` |
+| 3 (nặng) | Đụng từ hai mảng (BLE, màn hình, mạng, lưu trữ) trở lên; đổi logic đa luồng BLE/loop, cách đẩy ảnh QSPI, OTA, bảo mật; hoặc `/pipeline` | `searcher`, `planner`, `editor`, `tester`, `reviewer` |
 
 Hỏi đáp thì trả lời thẳng, không gọi subagent.
 

@@ -2,6 +2,7 @@
 
 ## Cách làm
 - Đọc file trước khi sửa; chỉ đọc lại khi file đã đổi. Bỏ qua file trên 100KB nếu không cần.
+- File `.ino` hơn 4000 dòng: không đọc trọn (kể cả khi trên 100KB vẫn phải tra nó), tìm bằng grep rồi đọc đúng đoạn.
 - Suy nghĩ kỹ, trả lời ngắn, tiếng Việt. Vào thẳng việc, không emoji, không em-dash.
 - API, phiên bản, flag, commit SHA, tên gói: kiểm chứng bằng code hoặc tài liệu rồi mới khẳng định.
 
